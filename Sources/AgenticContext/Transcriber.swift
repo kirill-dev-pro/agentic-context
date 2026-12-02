@@ -141,13 +141,18 @@ actor Transcriber {
         let analysis = try Self.analyze(audio)
         let speakers = ["me", "others"]
         var blocks: [Block] = []
-        for (channel, regions) in analysis.channels.prefix(speakers.count).enumerated() {
-            blocks += Self.blocks(regions).map { Block(channel: channel, start: $0.start, end: $0.end) }
+        for (index, channel) in analysis.channels.prefix(speakers.count).enumerated() {
+            blocks += Self.blocks(channel.regions).map { Block(channel: index, start: $0.start, end: $0.end) }
+            if channel.gain >= Levels.least {
+                log("transcriber: the \(index == 0 ? "microphone" : "system") channel is quiet, amplified by \(Int(channel.gain.rounded())) dB")
+            }
         }
         blocks.sort { $0.start < $1.start }
 
         var language = settings.language.lowercased()
-        if language.isEmpty || language == "auto" { language = await detectLanguage(pipe, audio, blocks) }
+        if language.isEmpty || language == "auto" {
+            language = await detectLanguage(pipe, audio, blocks, gains: analysis.channels.map(\.gain))
+        }
         let options = DecodingOptions(
             task: .transcribe,
             language: language,
@@ -162,13 +167,35 @@ actor Transcriber {
 
         var segments: [TranscriptSegment] = []
         for block in blocks {
-            let samples = try AudioProcessor.loadAudioAsFloatArray(
+            var samples = try AudioProcessor.loadAudioAsFloatArray(
                 fromPath: audio.path, channelMode: .specificChannel(block.channel), startTime: block.start, endTime: block.end)
             guard samples.count >= WhisperKit.sampleRate / 4 else { continue }
+            let count = samples.count
+            let channel = analysis.channels[block.channel]
+            samples.withUnsafeMutableBufferPointer { buffer in
+                Levels.apply(channel.gain, to: buffer.baseAddress!, count: count)
+                // the frames that are only the loudspeakers become silence
+                let rate = Double(WhisperKit.sampleRate)
+                var index = 0
+                while index < count, !channel.echo.isEmpty {
+                    let frame = Int((block.start + Double(index) / rate) / Self.frame)
+                    let next = min(count, max(index + 1, Int((Double(frame + 1) * Self.frame - block.start) * rate)))
+                    if frame < channel.echo.count, channel.echo[frame] {
+                        for sample in index..<next { buffer[sample] = 0 }
+                    }
+                    index = next
+                }
+            }
             let results = try await pipe.transcribe(audioArray: samples, decodeOptions: options)
             for segment in results.flatMap(\.segments) {
                 let text = Self.clean(segment.text)
-                guard !text.isEmpty, !Self.isHallucination(text) else { continue }
+                if ProcessInfo.processInfo.environment["AGENTIC_CONTEXT_DEBUG"] != nil {
+                    log(String(format: "debug: %@ block %.1f-%.1f seg %.1f-%.1f logprob %.2f nospeech %.2f compression %.2f: %@",
+                               speakers[block.channel], block.start, block.end, segment.start, segment.end,
+                               segment.avgLogprob, segment.noSpeechProb, segment.compressionRatio, text))
+                }
+                // Whisper's own doubt (a mean log probability under -1) is noise read as words
+                guard !text.isEmpty, segment.avgLogprob >= -1, !Self.isHallucination(text) else { continue }
                 let start = Self.hundredths(block.start + Double(max(0, segment.start)))
                 let end = Self.hundredths(min(block.end, block.start + Double(segment.end)))
                 segments.append(TranscriptSegment(speaker: speakers[block.channel], start: start, end: max(start, end), text: text))
@@ -183,14 +210,16 @@ actor Transcriber {
     }
 
     /// One language for the whole call, voted by its three longest stretches of speech.
-    private func detectLanguage(_ pipe: WhisperKit, _ audio: URL, _ blocks: [Block]) async -> String {
+    private func detectLanguage(_ pipe: WhisperKit, _ audio: URL, _ blocks: [Block], gains: [Float]) async -> String {
         var votes: [String: Double] = [:]
         for block in blocks.sorted(by: { $0.length > $1.length }).prefix(3) where block.length >= 1.5 {
-            guard let samples = try? AudioProcessor.loadAudioAsFloatArray(
+            guard var samples = try? AudioProcessor.loadAudioAsFloatArray(
                 fromPath: audio.path, channelMode: .specificChannel(block.channel),
-                startTime: block.start, endTime: min(block.end, block.start + 30)),
-                let detected = try? await pipe.detectLangauge(audioArray: samples)
+                startTime: block.start, endTime: min(block.end, block.start + 30)), !samples.isEmpty
             else { continue }
+            let count = samples.count
+            samples.withUnsafeMutableBufferPointer { Levels.apply(gains[block.channel], to: $0.baseAddress!, count: count) }
+            guard let detected = try? await pipe.detectLangauge(audioArray: samples) else { continue }
             votes[detected.language, default: 0] += min(block.length, 30)
         }
         return votes.max { $0.value < $1.value }?.key ?? "en"
@@ -205,12 +234,20 @@ actor Transcriber {
         var length: Double { end - start }
     }
 
-    private static let frame = 0.03
+    private static let frame = Levels.frame
 
-    /// Each channel's stretches of sound, from the loudness of 30 ms frames. Whisper invents
-    /// text for silence, and in a call each side is silent about half of the time, so only
-    /// these stretches are given to it.
-    static func analyze(_ url: URL) throws -> (duration: Double, channels: [[(start: Double, end: Double)]]) {
+    /// What one channel holds: where its speech is, how much to amplify it and, for the
+    /// microphone, which frames are only the loudspeakers playing the other side.
+    struct Channel {
+        var regions: [(start: Double, end: Double)]
+        var gain: Float
+        var echo: [Bool] = []
+    }
+
+    /// Each channel's stretches of speech and its gain. Whisper invents text for silence,
+    /// and in a call each side is silent about half of the time, so only these stretches
+    /// are given to it.
+    static func analyze(_ url: URL) throws -> (duration: Double, channels: [Channel]) {
         let file = try AVAudioFile(forReading: url)
         let format = file.processingFormat
         let size = max(1, Int(format.sampleRate * frame))
@@ -218,36 +255,84 @@ actor Transcriber {
         guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity), let data = buffer.floatChannelData else {
             throw TranscribeError(description: "could not read \(url.lastPathComponent)")
         }
-        var levels = [[Float]](repeating: [], count: Int(format.channelCount))
+        let channels = Int(format.channelCount)
+        var whole = [[Float]](repeating: [], count: channels) // the full spectrum: for the gain
+        var voice = [[Float]](repeating: [], count: channels) // the voice band: for finding speech
+        let bands = (0..<channels).map { _ in VoiceBand(sampleRate: format.sampleRate) }
+        var filtered = [Float](repeating: 0, count: Int(capacity))
         while file.framePosition < file.length {
             try file.read(into: buffer, frameCount: AVAudioFrameCount(min(Int64(capacity), file.length - file.framePosition)))
             let count = Int(buffer.frameLength)
             if count == 0 { break }
-            for channel in levels.indices {
-                var offset = 0
-                while offset + size <= count {
-                    var rms: Float = 0
-                    vDSP_rmsqv(data[channel] + offset, 1, &rms, vDSP_Length(size))
-                    levels[channel].append(20 * log10(rms + 1e-9))
-                    offset += size
-                }
+            for channel in 0..<channels {
+                Levels.append(data[channel], count: count, frameSize: size, to: &whole[channel])
+                bands[channel].filter(data[channel], count: count, into: &filtered)
+                Levels.append(filtered, count: count, frameSize: size, to: &voice[channel])
             }
         }
         let duration = Double(file.length) / format.sampleRate
-        return (duration, levels.map { regions($0, duration: duration) })
+        // channel 0 is the microphone, channel 1 what the Mac played
+        let echo = channels > 1 ? Self.echo(microphone: voice[0], system: voice[1]) : []
+        if echo.contains(true) {
+            let seconds = Double(echo.filter { $0 }.count) * frame
+            log("transcriber: the microphone hears the loudspeakers: \(clock(seconds)) of it is the other side's sound and is left out")
+        }
+        return (duration, (0..<channels).map { channel in
+            let mask = channel == 0 ? echo : []
+            let found = regions(voice[channel], duration: duration, excluding: mask)
+            // the gain comes from the frames that are speech, not from the whole track
+            var speech: [Float] = []
+            for region in found {
+                let frames = Int(region.start / frame)..<min(whole[channel].count, Int(region.end / frame))
+                speech += frames.filter { !($0 < mask.count && mask[$0]) }.map { whole[channel][$0] }
+            }
+            return Channel(regions: found, gain: Levels.gain(speech), echo: mask)
+        })
     }
 
-    /// Frames louder than the channel's own floor, joined over short pauses and padded.
-    static func regions(_ levels: [Float], duration: Double) -> [(start: Double, end: Double)] {
+    /// The microphone's frames that hold nothing but the loudspeakers. Without headphones
+    /// the microphone hears the other side from the speakers, often louder than the person
+    /// sitting at the Mac, and Whisper would write those words down a second time as "me",
+    /// garbled. What the Mac played is known exactly (the other channel), so: while it
+    /// plays, the microphone's level follows it at a steady distance (how loud the
+    /// speakers reach the microphone), and a frame is the echo unless it rises above that.
+    /// With headphones the microphone does not follow the system at all, and nothing is
+    /// marked.
+    static func echo(microphone: [Float], system: [Float]) -> [Bool] {
+        let count = min(microphone.count, system.count)
+        var frames = [Bool](repeating: false, count: microphone.count)
+        guard count > 0 else { return frames }
+        // the loudest the Mac played in the last 300 ms: the playback's delay and the room's tail
+        var played = [Float](repeating: -200, count: count)
+        for index in 0..<count { played[index] = system[max(0, index - 10)...index].max() ?? -200 }
+        let playing = (0..<count).filter { system[$0] > -60 }
+        guard playing.count >= 30 else { return frames }
+
+        let heard = playing.map { microphone[$0] }.sorted()
+        let quiet = microphone.sorted()[microphone.count / 10]
+        // the microphone is no louder while the Mac plays than in silence: headphones
+        guard heard[heard.count / 2] - quiet >= 6 else { return frames }
+
+        let distances = playing.map { microphone[$0] - played[$0] }.sorted()
+        let reach = distances[distances.count * 85 / 100]
+        for index in 0..<count where played[index] > -60 {
+            frames[index] = microphone[index] < played[index] + reach + 5
+        }
+        return frames
+    }
+
+    /// Frames whose voice band is 9 dB above the channel's own floor, joined over short
+    /// pauses and padded.
+    static func regions(_ levels: [Float], duration: Double, excluding echo: [Bool] = []) -> [(start: Double, end: Double)] {
         guard !levels.isEmpty else { return [] }
         let sorted = levels.sorted()
-        let floor = min(max(sorted[sorted.count / 10], -90), -50)
-        let threshold = max(floor + 10, -55)
+        let floor = min(max(sorted[sorted.count / 10], -100), -45)
+        let threshold = max(floor + 9, -72)
 
         var runs: [(first: Int, end: Int)] = []
         var first: Int?
         for (index, level) in levels.enumerated() {
-            if level > threshold {
+            if level > threshold, !(index < echo.count && echo[index]) {
                 if first == nil { first = index }
             } else if let begun = first {
                 if index - begun >= 3 { runs.append((begun, index)) } // shorter is a click or a key
@@ -305,6 +390,15 @@ actor Transcriber {
     static func isHallucination(_ text: String) -> Bool {
         let normalized = words(text).joined(separator: " ")
         if normalized.isEmpty { return true }
+        // a sound described, not words said: "ТЕЛЕФОННЫЙ ЗВОНОК", "[музыка]", "(смех)"; or a
+        // lone letter, which is what a click becomes
+        let letters = text.filter(\.isLetter)
+        if letters.count < 2, !text.contains(where: \.isNumber) { return true }
+        if letters.count >= 4, letters == letters.uppercased(), letters != letters.lowercased() { return true }
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        for (open, close) in [("[", "]"), ("(", ")"), ("*", "*")] where trimmed.hasPrefix(open) && trimmed.hasSuffix(close) && trimmed.count > 2 {
+            return true
+        }
         let markers = [
             "dimatorzok", "субтитры сделал", "субтитры создавал", "субтитры делал", "редактор субтитров",
             "корректор субтитров", "amara org", "subtitles by",
@@ -326,7 +420,7 @@ actor Transcriber {
         return segments.filter { segment -> Bool in
             guard segment.speaker == "me" else { return true }
             let mine = words(segment.text)
-            guard mine.count >= 2 else { return true }
+            guard !mine.isEmpty else { return true }
             var theirs = Set<String>()
             for other in others where other.start < segment.end + 1.5 && other.end > segment.start - 1.5 {
                 theirs.formUnion(words(other.text))

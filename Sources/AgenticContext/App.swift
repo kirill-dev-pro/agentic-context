@@ -171,6 +171,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.startTimer = nil
             guard self.recording == nil, self.settings.autoRecord,
                   let user = self.detector.micUsers().first(where: { !self.isIgnored($0) }) else { return }
+            if user.inputDevices.count > 1 {
+                log("recording: \(user.app.name) reads \(user.inputDevices.map(deviceName).joined(separator: ", ")); recording the first")
+            }
             self.startRecording(app: user.app, trigger: "auto", microphone: user.inputDevices.first)
         }
     }

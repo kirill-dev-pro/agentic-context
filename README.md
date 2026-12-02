@@ -88,9 +88,24 @@ still recorded, and transcribed at the next launch after one appears.
    device runs only while something is playing, so the system track arrives in pieces; the
    writer fills the silence between them, and both tracks stay aligned.
 4. `CallStore.mixdown` writes the two tracks into `audio.m4a` and removes them.
-5. `Transcriber` finds the stretches of sound in each channel (Whisper invents text for
+5. `Transcriber` finds the stretches of speech in each channel (Whisper invents text for
    silence, and each side is silent about half of a call), gives them to Whisper in pieces
-   of at most 28 seconds, and merges the two channels' segments by time.
+   of at most 28 seconds, and merges the two channels' segments by time. Three things make
+   a raw microphone track readable:
+   - **Speech is looked for in the voice band** (300-3400 Hz), where quiet speech stands
+     15-20 dB above a room's noise; over the whole spectrum it stands 5-8 dB above.
+   - **A quiet track is amplified** (up to 30 dB) before Whisper. A raw microphone is often
+     25 dB below a call's level: the input volume is low, and the calling app's own gain
+     control is not in what is recorded.
+   - **The loudspeakers' echo is left out.** Without headphones the microphone hears the
+     other side from the speakers, often louder than the person at the Mac. What the Mac
+     played is known exactly (the other channel): while it plays, the microphone's level
+     follows it at a steady distance, and a microphone frame counts as speech only when it
+     rises above that. With headphones the microphone does not follow the system at all
+     and nothing is left out.
+   Segments Whisper itself doubts (mean log probability under -1), descriptions of sounds
+   ("ТЕЛЕФОННЫЙ ЗВОНОК", "[music]"), lone letters and the credits it invents for silence
+   are dropped.
 
 ## Checking it without a call
 
@@ -100,7 +115,7 @@ everything the app keeps, so tests never touch the real calls; pass it with `ope
 | | |
 | --- | --- |
 | `--list` | every audio process, who reads the microphone, the app each resolves to |
-| `--transcribe DIR` | transcribe a call's folder (`audio.m4a`, or the two `.caf` tracks) |
+| `--transcribe DIR` | transcribe a call's folder again (`audio.m4a`, or the two `.caf` tracks); `AGENTIC_CONTEXT_DEBUG=1` logs every segment with Whisper's scores |
 | `--self-test N` | record N seconds by hand, transcribe, quit |
 | `--hold-mic N` | read the microphone for N seconds: a second copy of the app standing in for a calling app |
 | `--tap-test` | read the system audio tap for three seconds in each of its two modes |
@@ -119,8 +134,13 @@ tail -f /tmp/ctx-test/app.log
 ## Limits
 
 - **Loudspeakers.** Without headphones the microphone hears the other side too. The
-  transcript drops microphone segments whose words repeat what the others said at that
-  moment; the audio itself is not cleaned (no echo cancellation).
+  transcript leaves those stretches of the microphone out, so what you say while the other
+  side is talking is lost unless you are clearly louder than the speakers; said in turns,
+  both sides are kept. The audio itself is not cleaned (no echo cancellation), and the
+  microphone channel of `audio.m4a` stays as quiet as it was recorded. Headphones avoid
+  all of this.
+- **Calling yourself** from another tab or device on the same desk gives one side only:
+  both channels carry the same voice, and the microphone's copy is the echo.
 - **"Others" is one voice.** Who exactly spoke among the others is not known.
 - **Everything playing is recorded,** not only the call: music or a video during a call
   ends up in the system track.
