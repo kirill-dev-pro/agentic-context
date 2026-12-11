@@ -1,10 +1,12 @@
 import AVFoundation
 import AppKit
 import ServiceManagement
+import UserNotifications
 
 /// The app: an icon in the menu bar. It starts a recording when an app takes the
 /// microphone and stops it when the microphone is free again, then has the call
-/// transcribed. Everything here runs on the main thread.
+/// transcribed, titled, summarized and filed into a project (or asks which one).
+/// Everything here runs on the main thread.
 final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// `--self-test <seconds>`: record that long, transcribe, quit.
     var selfTestSeconds: Double?
@@ -12,6 +14,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var settings = Settings.load()
     private let detector = CallDetector()
     private let transcriber = Transcriber()
+    private let summarizer = Summarizer()
+    private let notifier = Notifier()
     private var statusItem: NSStatusItem!
 
     private var recording: Recording?
@@ -22,8 +26,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// until the microphone has been free.
     private var waitForQuiet = false
 
+    /// Calls to transcribe and to summarize, one at a time.
     private var queue: [URL] = []
-    private var transcribing: URL?
+    private var working: URL?
+    /// What is being done to `working`: "Transcribing" or "Summarizing".
+    private var phase = "Transcribing"
 
     /// Apps seen with the microphone since launch, for the Ignored Apps menu.
     private var seenApps: [AppIdentity] = []
@@ -38,6 +45,40 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     // MARK: Launch
+
+    /// The notifications' delegate is set before the launch ends: a click on one while the
+    /// app was not running launches it and is handed over right away.
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        NSApp.mainMenu = Self.editMenu()
+        notifier.onAnswer = { [weak self] key, answer in self?.answer(key, answer) }
+        notifier.start()
+    }
+
+    /// A menu bar app shows no menu bar, but ⌘C, ⌘V and the rest come from it: without an Edit
+    /// menu the text fields in its dialogs (the key, a project's name) take no copy and paste.
+    /// It is never seen; it only answers the keys while a dialog is open.
+    private static func editMenu() -> NSMenu {
+        let main = NSMenu()
+        main.addItem(NSMenuItem()) // the app's own menu comes first
+        let edit = NSMenu(title: "Edit")
+        let items: [(String, Selector, String, NSEvent.ModifierFlags)] = [
+            ("Undo", Selector(("undo:")), "z", .command),
+            ("Redo", Selector(("redo:")), "z", [.command, .shift]),
+            ("Cut", #selector(NSText.cut(_:)), "x", .command),
+            ("Copy", #selector(NSText.copy(_:)), "c", .command),
+            ("Paste", #selector(NSText.paste(_:)), "v", .command),
+            ("Select All", #selector(NSText.selectAll(_:)), "a", .command),
+        ]
+        for (title, action, key, modifiers) in items {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.keyEquivalentModifierMask = modifiers
+            edit.addItem(item)
+        }
+        let editItem = NSMenuItem()
+        editItem.submenu = edit
+        main.addItem(editItem)
+        return main
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let id = Bundle.main.bundleIdentifier, NSRunningApplication.runningApplications(withBundleIdentifier: id).count > 1 {
@@ -230,37 +271,145 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: Transcription
 
-    /// Calls that were being recorded or waiting when the app last quit.
+    /// Calls that were being recorded, transcribed or summarized when the app last quit.
+    /// Calls from before summaries existed (no `filing` in meta.json) are left as they are.
     private func recoverCalls() {
-        for call in CallStore.list() where call.meta.status != .transcribed {
-            let hasAudio = [CallStore.audio, CallStore.micTrack, CallStore.systemTrack].contains { CallStore.has($0, in: call.directory) }
-            if hasAudio { enqueue(call.directory) }
+        let calls = CallStore.list()
+        for call in calls {
+            if call.meta.status != .transcribed {
+                let hasAudio = [CallStore.audio, CallStore.micTrack, CallStore.systemTrack].contains { CallStore.has($0, in: call.directory) }
+                if hasAudio { enqueue(call.directory) }
+            } else if settings.summarize, call.meta.filing == .pending || call.meta.filing == .failed {
+                enqueue(call.directory)
+            }
         }
+        notifier.restore(calls.map(\.meta))
     }
 
     private func enqueue(_ directory: URL) {
-        if transcribing != directory, !queue.contains(directory) { queue.append(directory) }
+        if working != directory, !queue.contains(directory) { queue.append(directory) }
         pump()
     }
 
-    /// One call at a time, at low priority; the model is freed when the queue is empty.
+    /// One call at a time, at low priority: the transcript, then what the language model
+    /// makes of it. Whisper is freed before the language model runs, and when the queue is
+    /// empty.
     private func pump() {
-        guard transcribing == nil else { return }
+        guard working == nil else { return }
         guard !queue.isEmpty else {
             Task.detached { [transcriber] in await transcriber.unload() }
             refreshIcon()
             return
         }
         let directory = queue.removeFirst()
-        transcribing = directory
+        working = directory
+        phase = "Transcribing"
         refreshIcon()
         let settings = self.settings
-        Task.detached(priority: .utility) { [transcriber] in
-            await transcriber.process(directory, settings: settings)
+        Task.detached(priority: .utility) { [transcriber, summarizer] in
+            if CallStore.read(directory)?.status != .transcribed {
+                await transcriber.process(directory, settings: settings)
+            }
+            var result: (directory: URL, meta: CallMeta)?
+            if settings.summarize, let meta = CallStore.read(directory), meta.status == .transcribed,
+               meta.filing == .pending || meta.filing == .failed {
+                DispatchQueue.main.async { self.phase = "Summarizing" }
+                await transcriber.unload()
+                result = await summarizer.process(directory, settings: settings)
+            }
             DispatchQueue.main.async {
-                self.transcribing = nil
+                self.working = nil
+                if let result { self.announce(result.meta) }
                 self.pump()
             }
+        }
+    }
+
+    /// Tells the user what became of a call the model has read.
+    private func announce(_ meta: CallMeta) {
+        guard selfTestSeconds == nil else { return }
+        switch meta.filing {
+        case .asking: notifier.ask(meta)
+        case .auto: notifier.filed(meta)
+        default: break
+        }
+    }
+
+    // MARK: Projects
+
+    /// An answer from a notification, the menu or the window.
+    private func answer(_ key: Int, _ answer: Notifier.Answer) {
+        switch answer {
+        case .project(let name): file(key, into: name)
+        case .skip: file(key, into: nil)
+        case .choose: choose(key)
+        case .open:
+            if let call = CallStore.find(key: key) {
+                NSWorkspace.shared.open(call.directory.appendingPathComponent(CallStore.transcriptText))
+            }
+        }
+    }
+
+    private func file(_ key: Int, into project: String?) {
+        do {
+            try Projects.file(key: key, into: project, by: project == nil ? .skipped : .chosen)
+            notifier.withdraw(key: key)
+        } catch {
+            log("projects: could not file the call (\(error))")
+            let alert = NSAlert()
+            alert.messageText = "The call could not be filed"
+            alert.informativeText = "\(error)"
+            NSApp.activate()
+            alert.runModal()
+        }
+    }
+
+    /// A window with every project: pick one, name a new one, or leave the call out.
+    private func choose(_ key: Int) {
+        guard let call = CallStore.find(key: key) else { return }
+        let meta = call.meta
+        let projects = Projects.list().map(\.name)
+        let suggested = (meta.suggestions ?? []).filter(projects.contains)
+        let others = projects.filter { !suggested.contains($0) && $0 != meta.project }
+
+        let popup = NSPopUpButton(frame: NSRect(x: 0, y: 30, width: 320, height: 26), pullsDown: false)
+        for name in suggested where name != meta.project { popup.addItem(withTitle: name) }
+        if !others.isEmpty {
+            if popup.numberOfItems > 0 { popup.menu?.addItem(.separator()) }
+            for name in others { popup.addItem(withTitle: name) }
+        }
+        if popup.numberOfItems > 0 { popup.menu?.addItem(.separator()) }
+        popup.addItem(withTitle: Chooser.newProject)
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 22))
+        field.placeholderString = "New project's name"
+        field.stringValue = meta.newProject ?? ""
+        let chooser = Chooser(popup: popup, field: field)
+        // the first project the model thought of; else a new one, under the name it proposed
+        if suggested.filter({ $0 != meta.project }).isEmpty, meta.newProject != nil || others.isEmpty {
+            popup.selectItem(withTitle: Chooser.newProject)
+        }
+        chooser.changed()
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 56))
+        accessory.addSubview(popup)
+        accessory.addSubview(field)
+
+        let alert = NSAlert()
+        alert.messageText = meta.project.map { "Move “\(meta.title ?? meta.id)” from \($0) to:" }
+            ?? "Which project is “\(meta.title ?? meta.id)” for?"
+        alert.informativeText = meta.summary ?? ""
+        alert.accessoryView = accessory
+        alert.addButton(withTitle: meta.project == nil ? "File" : "Move")
+        alert.addButton(withTitle: "Later")
+        alert.addButton(withTitle: meta.project == nil ? "Don’t File" : "Take Out")
+        NSApp.activate()
+        alert.window.initialFirstResponder = popup.titleOfSelectedItem == Chooser.newProject ? field : popup
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            if let name = chooser.choice { file(key, into: name) }
+        case .alertThirdButtonReturn:
+            file(key, into: nil)
+        default:
+            break
         }
     }
 
@@ -275,7 +424,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             image?.isTemplate = false
             button.image = image
         } else {
-            let name = transcribing != nil ? "waveform.badge.magnifyingglass" : "waveform"
+            let name = working != nil ? "waveform.badge.magnifyingglass" : "waveform"
             let image = NSImage(systemSymbolName: name, accessibilityDescription: "Agentic Context")
                 ?? NSImage(systemSymbolName: "waveform", accessibilityDescription: "Agentic Context")
             image?.isTemplate = true
@@ -287,8 +436,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let recording {
             return "Recording \(recording.app?.name ?? "by hand"): \(clock(recording.elapsed))"
         }
-        let waiting = queue.count + (transcribing == nil ? 0 : 1)
-        if waiting > 0 { return waiting == 1 ? "Transcribing a call…" : "Transcribing \(waiting) calls…" }
+        let waiting = queue.count + (working == nil ? 0 : 1)
+        if waiting > 0 { return waiting == 1 ? "\(phase) a call…" : "\(phase) a call, \(waiting - 1) more waiting…" }
         if Transcriber.findModel(settings) == nil { return "No Whisper model found: calls are recorded, not transcribed" }
         return settings.autoRecord ? "Waiting for a call" : "Automatic recording is off"
     }
@@ -300,6 +449,20 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(status)
         statusLine = status
 
+        if settings.summarize, OpenRouter.apiKey == nil {
+            let missing = NSMenuItem(title: "Calls are not summarized: no OpenRouter key", action: nil, keyEquivalent: "")
+            missing.isEnabled = false
+            menu.addItem(missing)
+            menu.addItem(item("Set OpenRouter API Key…", #selector(askForKey)))
+        }
+
+        if settings.summarize, notifier.allowed == false {
+            let off = NSMenuItem(title: "Notifications are off: questions wait here", action: nil, keyEquivalent: "")
+            off.isEnabled = false
+            menu.addItem(off)
+            menu.addItem(item("Turn On Notifications…", #selector(openNotificationSettings)))
+        }
+
         if let recording {
             menu.addItem(item("Stop Recording", #selector(stopFromMenu)))
             if recording.trigger == "auto", let app = recording.app {
@@ -309,9 +472,18 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(item("Start Recording", #selector(startFromMenu)))
         }
 
+        let all = CallStore.list()
+        let asking = all.filter { $0.meta.filing == .asking }
+        if !asking.isEmpty {
+            menu.addItem(.separator())
+            menu.addItem(.sectionHeader(title: "Needs a Project"))
+            let projects = Projects.list().map(\.name)
+            for call in asking.prefix(8) { menu.addItem(questionItem(call.meta, projects: projects)) }
+        }
+
         menu.addItem(.separator())
         menu.addItem(.sectionHeader(title: "Recent Calls"))
-        let calls = CallStore.list(limit: 8)
+        let calls = all.prefix(8)
         if calls.isEmpty {
             let none = NSMenuItem(title: "No calls yet", action: nil, keyEquivalent: "")
             none.isEnabled = false
@@ -319,10 +491,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         for call in calls {
             let entry = item(Self.title(call.meta), #selector(openCall(_:)))
+            entry.subtitle = Self.subtitle(call.meta)
             entry.representedObject = call.directory
+            entry.toolTip = call.meta.summary
             menu.addItem(entry)
         }
         menu.addItem(item("Open Calls Folder", #selector(openFolder)))
+        menu.addItem(item("Open Projects Folder", #selector(openProjects)))
 
         menu.addItem(.separator())
         let auto = item("Record Calls Automatically", #selector(toggleAuto))
@@ -331,6 +506,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let ignored = NSMenuItem(title: "Ignored Apps", action: nil, keyEquivalent: "")
         ignored.submenu = ignoredMenu()
         menu.addItem(ignored)
+        if settings.summarize, OpenRouter.apiKey != nil {
+            menu.addItem(item("OpenRouter API Key…", #selector(askForKey)))
+        }
         let login = item("Launch at Login", #selector(toggleLogin))
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(login)
@@ -350,6 +528,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuDidClose(_ menu: NSMenu) {
         menuTimer?.invalidate()
         menuTimer = nil
+        notifier.refresh()
     }
 
     private func item(_ title: String, _ action: Selector, key: String = "") -> NSMenuItem {
@@ -358,8 +537,35 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return item
     }
 
+    /// The model's title when there is one: "S-Pankki core services mockups"; else
     /// "Today 15:04 · Telegram · 32 min".
     private static func title(_ meta: CallMeta) -> String {
+        if let title = meta.title { return title.count > 60 ? String(title.prefix(59)) + "…" : title }
+        return when(meta)
+    }
+
+    /// Under the title: "Today 15:04 · Telegram · 32 min · Project", and what is still to be
+    /// done to the call.
+    private static func subtitle(_ meta: CallMeta) -> String? {
+        var parts = meta.title == nil ? [] : [when(meta)]
+        if let project = meta.project { parts.append(project) }
+        switch meta.status {
+        case .recording: parts.append("recording")
+        case .recorded, .transcribing: parts.append("transcribing…")
+        case .failed: parts.append("not transcribed")
+        case .transcribed:
+            switch meta.filing {
+            case .pending: parts.append("summarizing…")
+            case .asking: parts.append("needs a project")
+            case .failed: parts.append("not summarized")
+            default: break
+            }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// "Today 15:04 · Telegram · 32 min".
+    private static func when(_ meta: CallMeta) -> String {
         let calendar = Calendar.current
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_GB")
@@ -374,13 +580,35 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let minutes = Int((duration / 60).rounded())
             parts.append(duration < 60 ? "\(Int(duration)) s" : minutes < 60 ? "\(minutes) min" : "\(minutes / 60) h \(minutes % 60) min")
         }
-        switch meta.status {
-        case .recording: parts.append("recording")
-        case .recorded, .transcribing: parts.append("transcribing…")
-        case .failed: parts.append("not transcribed")
-        case .transcribed: break
-        }
         return parts.joined(separator: " · ")
+    }
+
+    /// A call waiting for a project: its submenu holds the answers.
+    private func questionItem(_ meta: CallMeta, projects: [String]) -> NSMenuItem {
+        let entry = NSMenuItem(title: Self.title(meta), action: nil, keyEquivalent: "")
+        entry.subtitle = meta.title == nil ? nil : Self.when(meta)
+        entry.toolTip = meta.summary
+        let submenu = NSMenu()
+        func answer(_ title: String, _ answer: String) {
+            let choice = item(title, #selector(answerFromMenu(_:)))
+            choice.representedObject = ["key": meta.key, "answer": answer] as [String: Any]
+            submenu.addItem(choice)
+        }
+        let suggested = (meta.suggestions ?? []).filter(projects.contains)
+        for name in suggested { answer(name, "project:" + name) }
+        if let name = meta.newProject { answer("New Project “\(name)”", "project:" + name) }
+        let others = projects.filter { !suggested.contains($0) }
+        if !others.isEmpty {
+            if submenu.numberOfItems > 0 { submenu.addItem(.separator()) }
+            for name in others { answer(name, "project:" + name) }
+        }
+        if submenu.numberOfItems > 0 { submenu.addItem(.separator()) }
+        answer("New Project…", "choose")
+        answer("Don’t File", "skip")
+        submenu.addItem(.separator())
+        answer("Open Transcript", "open")
+        entry.submenu = submenu
+        return entry
     }
 
     private func ignoredMenu() -> NSMenu {
@@ -480,6 +708,61 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSWorkspace.shared.open(Paths.calls)
     }
 
+    @objc private func openProjects() {
+        try? FileManager.default.createDirectory(at: Paths.projects, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(Paths.projects)
+    }
+
+    /// A window for the OpenRouter API key; it goes into the Keychain. The calls that could
+    /// not be summarized without it are summarized now.
+    @objc private func askForKey() {
+        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 22))
+        field.placeholderString = "sk-or-…"
+        let alert = NSAlert()
+        alert.messageText = "OpenRouter API Key"
+        alert.informativeText = "Titles, summaries and projects come from \(settings.model) through OpenRouter: the transcript's text is sent there (never the audio), only to providers that do not keep or train on it. The key is kept in your Keychain. Keys: openrouter.ai/settings/keys"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        if OpenRouter.apiKey != nil { alert.addButton(withTitle: "Remove Key") }
+        NSApp.activate()
+        alert.window.initialFirstResponder = field
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            let key = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty else { return }
+            do {
+                try Keychain.write(key, account: OpenRouter.keychainAccount)
+                log("settings: the OpenRouter key is saved in the Keychain")
+                for call in CallStore.list() where call.meta.status == .transcribed && call.meta.filing == .failed {
+                    enqueue(call.directory)
+                }
+            } catch {
+                log("settings: could not save the OpenRouter key (\(error))")
+            }
+        case .alertThirdButtonReturn:
+            Keychain.delete(account: OpenRouter.keychainAccount)
+            log("settings: the OpenRouter key is removed")
+        default:
+            break
+        }
+    }
+
+    @objc private func openNotificationSettings() {
+        NSWorkspace.shared.open(Notifier.settingsURL)
+    }
+
+    @objc private func answerFromMenu(_ sender: NSMenuItem) {
+        guard let info = sender.representedObject as? [String: Any], let key = info["key"] as? Int,
+              let choice = info["answer"] as? String else { return }
+        switch choice {
+        case "skip": answer(key, .skip)
+        case "choose": answer(key, .choose)
+        case "open": answer(key, .open)
+        default: answer(key, .project(String(choice.dropFirst("project:".count))))
+        }
+    }
+
     @objc private func quit() {
         NSApp.terminate(nil)
     }
@@ -503,12 +786,41 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func quitWhenIdle() {
-        if transcribing == nil, queue.isEmpty {
+        if working == nil, queue.isEmpty {
             log("self-test: done")
             Log.flush()
             NSApp.terminate(nil)
         } else {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.quitWhenIdle() }
         }
+    }
+}
+
+/// The project window's popup and the field for a new project's name, shown when the popup
+/// is on New Project….
+private final class Chooser: NSObject {
+    static let newProject = "New Project…"
+    let popup: NSPopUpButton
+    let field: NSTextField
+
+    init(popup: NSPopUpButton, field: NSTextField) {
+        self.popup = popup
+        self.field = field
+        super.init()
+        popup.target = self
+        popup.action = #selector(changed)
+    }
+
+    private var isNew: Bool { popup.titleOfSelectedItem == Self.newProject }
+
+    @objc func changed() {
+        field.isHidden = !isNew
+    }
+
+    /// The project chosen or named; nil for a new one without a name.
+    var choice: String? {
+        guard isNew else { return popup.titleOfSelectedItem }
+        let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? nil : name
     }
 }

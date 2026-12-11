@@ -28,6 +28,8 @@
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Agentic Context records your side of a call.</string>
+	<key>NSUserNotificationAlertStyle</key>
+	<string>alert</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Agentic Context records the other side of a call: the audio your Mac plays.</string>
 </dict>

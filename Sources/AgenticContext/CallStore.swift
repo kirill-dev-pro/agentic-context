@@ -24,6 +24,41 @@ struct CallMeta: Codable {
     var language: String?
     var model: String?
     var error: String?
+
+    /// Where the call stands with the language model and the projects.
+    enum Filing: String, Codable {
+        /// The model is to read the transcript (set when the transcript is written).
+        case pending
+        /// The model was not sure which project it belongs to: the user is asked.
+        case asking
+        /// In a project, put there by the model.
+        case auto
+        /// In a project, put there by the user.
+        case chosen
+        /// Not in any project: the user said so, or nothing much was said.
+        case skipped
+        /// The model could not be reached or gave no answer; tried again at the next launch.
+        case failed
+    }
+
+    /// What the call was about, in a few words (from the model).
+    var title: String?
+    var summary: String?
+    var tags: [String]?
+    var filing: Filing?
+    /// The project the call is filed in: the name of its folder.
+    var project: String?
+    /// When the model was not sure: the projects it thought of, best first, and a name for
+    /// a new one.
+    var suggestions: [String]?
+    var newProject: String?
+    /// How sure the model was of its project, 0...1.
+    var confidence: Double?
+    var summaryModel: String?
+    var summaryError: String?
+
+    /// The same call whatever its folder is called now: the second it started.
+    var key: Int { Int(started.timeIntervalSince1970) }
 }
 
 /// The calls on disk. One folder per call in Calls/:
@@ -70,16 +105,102 @@ enum CallStore {
         try encoder.encode(value).write(to: directory.appendingPathComponent(name), options: .atomic)
     }
 
-    /// The newest calls first (the folders' names start with the date).
+    /// Every call, the newest first: the ones in Calls/ (not filed) and the ones in each
+    /// project's folder. A call's project is the folder it is in, so moving a call's folder
+    /// by hand in the Finder files it too.
     static func list(limit: Int = .max) -> [(directory: URL, meta: CallMeta)] {
-        let folders = (try? FileManager.default.contentsOfDirectory(at: Paths.calls, includingPropertiesForKeys: nil)) ?? []
-        var calls: [(directory: URL, meta: CallMeta)] = []
-        for folder in folders.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }) {
-            guard let meta = read(folder) else { continue }
-            calls.append((folder, meta))
-            if calls.count >= limit { break }
+        let files = FileManager.default
+        func folders(in url: URL) -> [URL] {
+            ((try? files.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)) ?? [])
+                .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
         }
-        return calls
+        var calls: [(directory: URL, meta: CallMeta)] = []
+        for folder in folders(in: Paths.calls) {
+            guard var meta = read(folder) else { continue }
+            if meta.project != nil, meta.filing == .auto || meta.filing == .chosen { meta.filing = .skipped } // moved out by hand
+            meta.project = nil
+            calls.append((folder, meta))
+        }
+        for project in folders(in: Paths.projects) {
+            for folder in folders(in: project) {
+                guard var meta = read(folder) else { continue }
+                if meta.filing == .asking || meta.filing == .skipped { meta.filing = .chosen } // moved in by hand
+                meta.project = project.lastPathComponent
+                calls.append((folder, meta))
+            }
+        }
+        calls.sort { $0.meta.started > $1.meta.started }
+        return Array(calls.prefix(limit))
+    }
+
+    /// A call by its `key`, wherever its folder is now.
+    static func find(key: Int) -> (directory: URL, meta: CallMeta)? {
+        list().first { $0.meta.key == key }
+    }
+
+    /// "2026-12-10 14-55 S-Pankki core services mockups": the date, then the title when
+    /// there is one, else the app.
+    static func folderName(_ meta: CallMeta) -> String {
+        let stamp = DateFormatter()
+        stamp.locale = Locale(identifier: "en_US_POSIX")
+        stamp.dateFormat = meta.title == nil ? "yyyy-MM-dd HH-mm-ss" : "yyyy-MM-dd HH-mm"
+        let label = safeName(meta.title ?? meta.app?.name ?? "Recording", limit: 80)
+        return "\(stamp.string(from: meta.started)) \(label.isEmpty ? "Call" : label)"
+    }
+
+    /// A name that can be a folder's: no slashes or colons, no line breaks, not too long.
+    static func safeName(_ text: String, limit: Int = 60) -> String {
+        let cleaned = text.components(separatedBy: CharacterSet(charactersIn: "/:\\").union(.newlines).union(.controlCharacters))
+            .joined(separator: " ")
+            .split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ")
+            .trimmingCharacters(in: CharacterSet(charactersIn: " .").union(.whitespaces))
+        guard cleaned.count > limit else { return cleaned }
+        let cut = String(cleaned.prefix(limit))
+        // at a word's end when there is one near
+        if let space = cut.lastIndex(of: " "), cut.distance(from: cut.startIndex, to: space) > limit * 2 / 3 {
+            return String(cut[..<space]).trimmingCharacters(in: .whitespaces)
+        }
+        return cut
+    }
+
+    /// Moves a call's folder into `parent` (Calls/ or a project's folder) under the name
+    /// `folderName` gives it, writes meta.json with the new id and transcript.md again (its
+    /// heading names the title and the project). Returns where the call is now.
+    @discardableResult
+    static func place(_ directory: URL, _ meta: CallMeta, in parent: URL) throws -> (directory: URL, meta: CallMeta) {
+        let files = FileManager.default
+        try files.createDirectory(at: parent, withIntermediateDirectories: true)
+        var meta = meta
+        let name = folderName(meta)
+        var target = parent.appendingPathComponent(name, isDirectory: true)
+        if target.standardizedFileURL != directory.standardizedFileURL {
+            var number = 2
+            while files.fileExists(atPath: target.path) {
+                target = parent.appendingPathComponent("\(name) \(number)", isDirectory: true)
+                number += 1
+            }
+            try files.moveItem(at: directory, to: target)
+        }
+        meta.id = target.lastPathComponent
+        write(meta, to: target)
+        writeTranscriptText(meta, in: target)
+        return (target, meta)
+    }
+
+    /// transcript.md from transcript.json and meta.json.
+    static func writeTranscriptText(_ meta: CallMeta, in directory: URL) {
+        guard let transcript = transcript(in: directory) else { return }
+        do {
+            try Data(Transcriber.markdown(meta, transcript).utf8)
+                .write(to: directory.appendingPathComponent(transcriptText), options: .atomic)
+        } catch {
+            log("store: could not write \(transcriptText) in \(directory.lastPathComponent) (\(error))")
+        }
+    }
+
+    static func transcript(in directory: URL) -> Transcript? {
+        guard let data = try? Data(contentsOf: directory.appendingPathComponent(transcriptData)) else { return nil }
+        return try? decoder.decode(Transcript.self, from: data)
     }
 
     static func has(_ name: String, in directory: URL) -> Bool {

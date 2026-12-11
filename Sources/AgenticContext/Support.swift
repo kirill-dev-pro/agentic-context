@@ -15,6 +15,15 @@ enum Paths {
     static var calls: URL { home.appendingPathComponent("Calls", isDirectory: true) }
     static var settings: URL { home.appendingPathComponent("settings.json") }
     static var log: URL { home.appendingPathComponent("app.log") }
+
+    /// The projects: one folder each, the calls filed into a project inside its folder.
+    /// `projectsFolder` in settings.json moves it (read at launch, like the other settings).
+    static let projects: URL = {
+        if let custom = Settings.load().projectsFolder, !custom.isEmpty {
+            return URL(fileURLWithPath: (custom as NSString).expandingTildeInPath, isDirectory: true)
+        }
+        return home.appendingPathComponent("Projects", isDirectory: true)
+    }()
 }
 
 /// Lines in app.log (and on stderr). The log is the only record of why a call was or was
@@ -76,6 +85,21 @@ struct Settings: Codable, Equatable {
     /// The permission prompts were shown once.
     var permissionsPrimed = false
 
+    /// After the transcript, a language model (through OpenRouter) gives the call a title,
+    /// a summary and tags, and files it into a project (or asks which one).
+    var summarize = true
+    /// The projects' folder; nil: Projects/ beside Calls/.
+    var projectsFolder: String?
+    /// The model on OpenRouter ("anthropic/claude-sonnet-5.5"). The API key is in the
+    /// Keychain (the menu's OpenRouter API Key…).
+    var model = Settings.defaultModel
+    /// The language of titles and summaries: "auto" is the call's own, or a code ("ru", "en").
+    var summaryLanguage = "auto"
+    /// How sure (0...1) the model must be of a project to file a call without asking.
+    var fileConfidence = 0.8
+
+    static let defaultModel = "anthropic/claude-haiku-5.5"
+
     static let defaultIgnoredApps = [
         "com.goodsnooze.MacWhisper", "com.superduper.superwhisper", "com.electron.wispr-flow",
         "com.prakashjoshipax.VoiceInk", "com.openai.chat", "com.openai.codex",
@@ -95,6 +119,11 @@ struct Settings: Codable, Equatable {
         minimumCallSeconds = try values.decodeIfPresent(Double.self, forKey: .minimumCallSeconds) ?? defaults.minimumCallSeconds
         keepRawTracks = try values.decodeIfPresent(Bool.self, forKey: .keepRawTracks) ?? defaults.keepRawTracks
         permissionsPrimed = try values.decodeIfPresent(Bool.self, forKey: .permissionsPrimed) ?? defaults.permissionsPrimed
+        summarize = try values.decodeIfPresent(Bool.self, forKey: .summarize) ?? defaults.summarize
+        projectsFolder = try values.decodeIfPresent(String.self, forKey: .projectsFolder)
+        model = try values.decodeIfPresent(String.self, forKey: .model) ?? defaults.model
+        summaryLanguage = try values.decodeIfPresent(String.self, forKey: .summaryLanguage) ?? defaults.summaryLanguage
+        fileConfidence = try values.decodeIfPresent(Double.self, forKey: .fileConfidence) ?? defaults.fileConfidence
     }
 
     static func load() -> Settings {

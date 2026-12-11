@@ -122,6 +122,8 @@ actor Transcriber {
             meta.language = transcript.language
             meta.model = transcript.model
             if meta.duration == nil { meta.duration = transcript.duration }
+            // the language model reads it next (a call filed already stays where it is)
+            if settings.summarize, meta.filing == nil || meta.filing == .failed { meta.filing = .pending }
             try CallStore.write(transcript, named: CallStore.transcriptData, to: directory)
             try Data(Self.markdown(meta, transcript).utf8)
                 .write(to: directory.appendingPathComponent(CallStore.transcriptText), options: .atomic)
@@ -431,38 +433,50 @@ actor Transcriber {
         }
     }
 
-    /// transcript.md: a heading, a few facts, then the conversation in turns.
+    /// transcript.md: a heading, a few facts, the summary when there is one, then the
+    /// conversation in turns.
     static func markdown(_ meta: CallMeta, _ transcript: Transcript) -> String {
         let date = DateFormatter()
         date.locale = Locale(identifier: "en_GB")
         date.dateFormat = "d MMMM yyyy, HH:mm"
-        var lines = [
-            "# \(meta.app.map { "Call in \($0.name)" } ?? "Recording"), \(date.string(from: meta.started))",
-            "",
+        let when = date.string(from: meta.started)
+        var lines: [String]
+        if let title = meta.title {
+            lines = ["# \(title)", "", "- When: \(when)\(meta.app.map { ", \($0.name)" } ?? "")"]
+        } else {
+            lines = ["# \(meta.app.map { "Call in \($0.name)" } ?? "Recording"), \(when)", ""]
+        }
+        if let project = meta.project { lines.append("- Project: \(project)") }
+        lines += [
             "- Duration: \(clock(meta.duration ?? transcript.duration))",
             "- Language: \(transcript.language)",
             "- Model: \(transcript.model)",
             "- Audio: \(CallStore.audio) (left: me, right: others)",
-            "",
         ]
+        if let tags = meta.tags, !tags.isEmpty { lines.append("- Tags: \(tags.joined(separator: ", "))") }
+        lines.append("")
+        if let summary = meta.summary {
+            lines += ["## Summary", "", summary, "", "## Transcript", ""]
+        }
         if transcript.segments.isEmpty { lines.append("No speech was found in this recording.") }
-
-        var turn: TranscriptSegment?
-        func flush() {
-            guard let turn else { return }
+        for turn in turns(transcript.segments) {
             lines.append("**[\(clock(turn.start))] \(turn.speaker == "me" ? "Me" : "Others"):** \(turn.text)")
             lines.append("")
         }
-        for segment in transcript.segments {
-            if let current = turn, current.speaker == segment.speaker, segment.start - current.end < 2, current.text.count < 700 {
-                turn?.text += " " + segment.text
-                turn?.end = segment.end
+        return lines.joined(separator: "\n")
+    }
+
+    /// Segments joined into turns: one side's segments that follow each other closely.
+    static func turns(_ segments: [TranscriptSegment]) -> [TranscriptSegment] {
+        var turns: [TranscriptSegment] = []
+        for segment in segments {
+            if let current = turns.last, current.speaker == segment.speaker, segment.start - current.end < 2, current.text.count < 700 {
+                turns[turns.count - 1].text += " " + segment.text
+                turns[turns.count - 1].end = segment.end
             } else {
-                flush()
-                turn = segment
+                turns.append(segment)
             }
         }
-        flush()
-        return lines.joined(separator: "\n")
+        return turns
     }
 }

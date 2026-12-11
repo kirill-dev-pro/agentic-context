@@ -1,7 +1,9 @@
 # Agentic Context
 
-A menu bar app for macOS that records every call on this Mac and transcribes it with a
-local Whisper model. Nothing leaves the computer.
+A menu bar app for macOS that records every call on this Mac, transcribes it with a
+local Whisper model, gives it a title and a summary with a language model (through
+OpenRouter), and files it into one of your projects (or asks which one). The audio and the
+transcription stay on the Mac; only the transcript's text goes to OpenRouter.
 
 It is the first piece of a local context collector: calls now; chats and an interface for
 agents later.
@@ -19,7 +21,15 @@ agents later.
   of one file.
 - **Transcribes on the Mac.** WhisperKit (Whisper on Core ML) with a model already on
   disk. Because the sides are apart, the transcript says who spoke: "Me" and "Others".
-- **Stays out of the way.** No timers while idle (0% CPU); the model is loaded for a
+- **Says what the call was about.** A language model (Claude Haiku through OpenRouter)
+  reads the transcript and writes a title ("S-Pankki core services mockups", not "Call in Slack"), a
+  summary of two to four sentences and a few tags, in the call's language.
+- **Files it into a project.** A project is a folder; the model also says which one the
+  call belongs to and how sure it is. Sure, the call is moved there and a notification
+  says where, with buttons to move it. Not sure, a notification asks: one of the projects it
+  thought of, a new project under the name it proposes or one you type, Choose… (a window
+  with every project), or Don't File. The same choices are in the menu under Needs a Project.
+- **Stays out of the way.** No timers while idle (0% CPU); Whisper is loaded for a
   transcription and freed after it.
 
 ## Build and run
@@ -32,13 +42,21 @@ model on disk (see below).
 ./build.sh run    # the same, then restart the app from build/
 ```
 
-On the first launch macOS asks for two permissions: **Microphone** and **System Audio
-Recording** (Privacy & Security > Screen & System Audio Recording). They are tied to the
-app's signature, which is why `build.sh` signs with a certificate and not ad hoc.
+Titles, summaries and projects need an OpenRouter API key (openrouter.ai/settings/keys):
+the menu's Set OpenRouter API Key… keeps it in the Keychain. Without one, calls are
+recorded and transcribed, and summarized once a key is set.
 
-The menu: the state (waiting, recording with a clock, transcribing), Start/Stop Recording
-by hand, the recent calls (a click opens the transcript, with Option the folder), Record
-Calls Automatically, Ignored Apps, Launch at Login.
+On the first launch macOS asks for three permissions: **Microphone**, **System Audio
+Recording** (Privacy & Security > Screen & System Audio Recording) and **Notifications**.
+The first two are tied to the app's signature, which is why `build.sh` signs with a
+certificate and not ad hoc. The notifications are alerts (they stay until answered);
+System Settings > Notifications > Agentic Context makes them banners.
+
+The menu: the state (waiting, recording with a clock, transcribing, summarizing),
+Start/Stop Recording by hand, the calls waiting for a project (each with its choices), the
+recent calls with their titles (a click opens the transcript, with Option the folder; the
+summary is the tooltip), the Calls and Projects folders, Record Calls Automatically,
+Ignored Apps, Launch at Login.
 
 ## Where things are
 
@@ -46,7 +64,10 @@ Calls Automatically, Ignored Apps, Launch at Login.
 
 | | |
 | --- | --- |
-| `Calls/<date time app>/meta.json` | the app, the times, the state (`recording`, `recorded`, `transcribing`, `transcribed`, `failed`), each track's peak level |
+| `Calls/<date time app>/` | a call not filed in a project; once the model has read it, `<date time title>` |
+| `Projects/<project>/<date time title>/` | a call filed in a project: the same files |
+| `Projects/<project>/about.md` | optional: what the project is, in your words; the model reads it when it files a call |
+| `…/meta.json` | the app, the times, the state (`recording`, `recorded`, `transcribing`, `transcribed`, `failed`), each track's peak level; then the model's `title`, `summary`, `tags`, `filing` (below), `project`, `suggestions`, `newProject`, `confidence` |
 | `Calls/…/audio.m4a` | AAC, stereo: left is the microphone, right is the system's audio |
 | `Calls/…/transcript.md` | the conversation in turns, for reading |
 | `Calls/…/transcript.json` | the same as segments: `speaker` (`me` or `others`), `start`, `end`, `text` |
@@ -63,19 +84,41 @@ Calls Automatically, Ignored Apps, Launch at Login.
 | `modelFolder` | none | a WhisperKit model folder; without it the first of: `Models/` here, MacWhisper's models |
 | `minimumCallSeconds` | `15` | shorter automatic recordings are thrown away |
 | `keepRawTracks` | `false` | keep `mic.caf` and `system.caf` beside `audio.m4a` |
+| `summarize` | `true` | title, summarize and file each call after its transcript |
+| `projectsFolder` | none | the projects' folder; without it `Projects/` here |
+| `model` | `"anthropic/claude-haiku-5.5"` | the model on OpenRouter (any id from openrouter.ai/models that takes structured outputs) |
+| `summaryLanguage` | `"auto"` | the language of titles and summaries: the call's own, or a code (`ru`) |
+| `fileConfidence` | `0.8` | how sure (0 to 1) the model must be of a project to file a call without asking |
 
 The app reads the file at launch.
 
-Apple's own apps and services (Siri, Control Centre, dictation) are never recorded, except
-FaceTime, Phone and Safari.
+### Projects
 
-### The model
+A project is a folder in `Projects/`, nothing more: make one in the Finder and the model
+offers it; move a call's folder from one to another by hand and the app takes it as filed
+there. To file a call the model sees every project's name, its `about.md` and the titles
+of the last calls in it, so it files better as the projects fill up. `filing` in meta.json:
 
-The app downloads nothing. It uses a WhisperKit model that is already on the disk; here
-that is `openai_whisper-large-v3-v20240930` (large-v3-turbo), which MacWhisper keeps in
-`~/Library/Application Support/MacWhisper/models/whisperkit`. To use another one, set
-`modelFolder` to the folder that holds `AudioEncoder.mlmodelc`. Without a model calls are
-still recorded, and transcribed at the next launch after one appears.
+| | |
+| --- | --- |
+| `pending` | transcribed, the model is to read it |
+| `asking` | the model was not sure: waiting for you (notification, menu) |
+| `auto` | filed by the model |
+| `chosen` | filed by you |
+| `skipped` | in no project: you said so, or the call had under 30 words (nobody is asked) |
+| `failed` | the model could not be reached (`summaryError` says why); tried again at the next launch, and when a key is set |
+
+Calls from before the model (no `filing`) are left as they are; `--summarize` reads them.
+
+### The language model
+
+OpenRouter's chat completions API, with `model` (Claude Haiku 5.5 by default: about a
+tenth of a cent for an hour of talk, some ten seconds an answer). Each call is one request:
+the transcript, the projects, and a JSON schema for the answer. Two things are asked of
+OpenRouter's routing: `data_collection: "deny"` (only providers that do not keep or train
+on what they are sent) and `require_parameters` (only providers that take the schema; when
+none does, the answer is asked for as plain JSON). The key is read from the Keychain, or
+from `OPENROUTER_API_KEY` (for the command line).
 
 ## How a call becomes a transcript
 
@@ -106,6 +149,13 @@ still recorded, and transcribed at the next launch after one appears.
    Segments Whisper itself doubts (mean log probability under -1), descriptions of sounds
    ("ТЕЛЕФОННЫЙ ЗВОНОК", "[music]"), lone letters and the credits it invents for silence
    are dropped.
+6. `Summarizer` gives the transcript, the projects (names, `about.md`, the titles of their
+   recent calls) and the call's app and time to the language model, which answers with a
+   title, a summary, tags, a project with how sure it is (0 to 1), other projects it could
+   be, and a name for a new one. Its project must be one that exists; at `fileConfidence`
+   or more the call's folder moves there, else the app asks (`Notifier`). The folder is
+   renamed to the date and the title, and transcript.md gets the title, the project and
+   the summary at the top.
 
 ## Checking it without a call
 
@@ -116,6 +166,9 @@ everything the app keeps, so tests never touch the real calls; pass it with `ope
 | --- | --- |
 | `--list` | every audio process, who reads the microphone, the app each resolves to |
 | `--transcribe DIR` | transcribe a call's folder again (`audio.m4a`, or the two `.caf` tracks); `AGENTIC_CONTEXT_DEBUG=1` logs every segment with Whisper's scores |
+| `--summarize DIR…` | have the model read transcribed calls (again, or older ones): it prints each call's folder and meta.json; a call it is sure of is filed, the others wait in the running app's menu |
+| `--file DIR [NAME]` | file a call into project NAME (made if there is none); without NAME, out of the projects |
+| `--openrouter-key` | read the OpenRouter API key from stdin into the Keychain (`… --openrouter-key < key.txt`) |
 | `--self-test N` | record N seconds by hand, transcribe, quit |
 | `--hold-mic N` | read the microphone for N seconds: a second copy of the app standing in for a calling app |
 | `--tap-test` | read the system audio tap for three seconds in each of its two modes |
@@ -147,6 +200,12 @@ tail -f /tmp/ctx-test/app.log
 - **Browsers.** A site that takes the microphone for something other than a call (voice
   input) is recorded like a call.
 - **One language per call.**
+- **The model is a guess.** A title can miss the point of a long call, and a project is
+  filed by its name, its `about.md` and its calls' titles: a project with nothing in it yet
+  is filed by its name alone. Notifications say what was filed where, with a way to move it.
+- **The transcript leaves the Mac** for the summary: OpenRouter, then the model's
+  provider. `summarize: false` keeps everything on the Mac (no titles, summaries or
+  projects then).
 - **The last six seconds** of an automatic recording are the wait for the microphone to
   stay free.
 - **FaceTime and iPhone calls** go through a system service; their detection is written

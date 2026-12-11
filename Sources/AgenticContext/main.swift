@@ -6,6 +6,9 @@ import AppKit
 //   Agentic Context                    the app
 //   Agentic Context --list             the processes Core Audio knows, who reads the microphone
 //   Agentic Context --transcribe DIR   transcribe a call's folder (audio.m4a, or the two tracks)
+//   Agentic Context --summarize DIR…   title, summarize and file transcribed calls (also older ones)
+//   Agentic Context --file DIR [NAME]  file a call into project NAME (made if new); no NAME: into none
+//   Agentic Context --openrouter-key   read the OpenRouter API key from stdin into the Keychain
 //   Agentic Context --self-test N      record N seconds, transcribe, quit
 //   Agentic Context --tap-test         which way of reading the system audio works here
 //   Agentic Context --hold-mic N       read the microphone for N seconds, as a calling app would (tests)
@@ -78,6 +81,74 @@ if let index = arguments.firstIndex(of: "--transcribe"), index + 1 < arguments.c
     dispatchMain()
 }
 
+if let index = arguments.firstIndex(of: "--summarize"), index + 1 < arguments.count {
+    // the language model reads these calls (again): title, summary, tags, project. A call it
+    // is sure of is filed; the others wait in Calls/ for the running app's menu.
+    let directories = arguments[(index + 1)...].filter { !$0.hasPrefix("--") }.map { URL(fileURLWithPath: $0, isDirectory: true) }
+    Task.detached {
+        let settings = Settings.load()
+        let summarizer = Summarizer()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        encoder.dateEncodingStrategy = .iso8601
+        var failed = false
+        for directory in directories {
+            guard let meta = CallStore.read(directory), meta.status == .transcribed else {
+                log("summarize: \(directory.lastPathComponent) has no transcript")
+                failed = true
+                continue
+            }
+            guard let result = await summarizer.process(directory, settings: settings) else { failed = true; continue }
+            if result.meta.filing == .failed { failed = true }
+            print("\(result.directory.path)\n" + String(decoding: (try? encoder.encode(result.meta)) ?? Data(), as: UTF8.self))
+        }
+        Log.flush()
+        exit(failed ? 1 : 0)
+    }
+    dispatchMain()
+}
+
+if arguments.contains("--openrouter-key") {
+    // the key comes on stdin, so it is never an argument anyone can see in the process list
+    let key = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !key.isEmpty else {
+        log("openrouter-key: nothing on stdin")
+        Log.flush()
+        exit(1)
+    }
+    do {
+        try Keychain.write(key, account: OpenRouter.keychainAccount)
+        log("openrouter-key: saved in the Keychain")
+        Log.flush()
+        exit(0)
+    } catch {
+        log("openrouter-key: \(error)")
+        Log.flush()
+        exit(1)
+    }
+}
+
+if let index = arguments.firstIndex(of: "--file"), index + 1 < arguments.count {
+    let directory = URL(fileURLWithPath: arguments[index + 1], isDirectory: true)
+    let project = index + 2 < arguments.count ? arguments[index + 2] : nil
+    guard let meta = CallStore.read(directory) else {
+        log("file: \(directory.path) is not a call's folder")
+        Log.flush()
+        exit(1)
+    }
+    do {
+        let placed = try Projects.file(key: meta.key, into: project, by: project == nil ? .skipped : .chosen)
+        print(placed.directory.path)
+        Log.flush()
+        exit(0)
+    } catch {
+        log("file: \(error)")
+        Log.flush()
+        exit(1)
+    }
+}
+
 let app = NSApplication.shared
 let controller = AppController()
 if let index = arguments.firstIndex(of: "--self-test") {
@@ -88,6 +159,7 @@ if arguments.contains("--menu") {
     func dump(_ menu: NSMenu, _ indent: String) {
         for item in menu.items {
             print(indent + (item.isSeparatorItem ? "--------" : (item.state == .on ? "✓ " : "  ") + item.title + (item.isEnabled ? "" : "   (disabled)")))
+            if let subtitle = item.subtitle { print(indent + "    " + subtitle) }
             if let submenu = item.submenu { dump(submenu, indent + "      ") }
         }
     }
