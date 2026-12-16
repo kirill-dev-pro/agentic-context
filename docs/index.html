@@ -10,7 +10,7 @@
 <meta property="og:type" content="website">
 <meta property="og:image" content="https://kirill-dev-pro.github.io/agentic-context/img/og.jpg">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="color-scheme" content="light">
+<meta name="color-scheme" content="only light">
 <meta name="theme-color" content="#f6f0e2">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%2322303a'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%23ff3b30'/%3E%3C/svg%3E">
 <link rel="preload" href="fonts/Allo-latin.woff2" as="font" type="font/woff2" crossorigin>
@@ -42,7 +42,7 @@
   --font: 'Allo', -apple-system, system-ui, sans-serif;
   --mono: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace;
   --ease: cubic-bezier(0.2, 0.7, 0.1, 1);
-  color-scheme: light;
+  color-scheme: only light;
 }
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; }
@@ -258,6 +258,23 @@ h2 .dim { color: var(--mute); }
   font-size: clamp(54px, 13.2vw, 246px); line-height: 0.74; margin-bottom: 0.1em;
 }
 
+/* ---------- drawings in the margins ---------- */
+main > section { position: relative; isolation: isolate; overflow-x: clip; }
+.deco { position: absolute; z-index: -1; height: auto; pointer-events: none; user-select: none; }
+.balloon { display: block; width: clamp(84px, 8.4vw, 132px); height: auto; margin: clamp(28px, 4vw, 56px) 0 0 52%; animation: bob 7s ease-in-out infinite; }
+.cloud-a { width: clamp(150px, 15vw, 240px); top: clamp(36px, 5vw, 70px); left: 38%; animation: drift 22s ease-in-out infinite alternate; }
+.plane { width: clamp(170px, 21vw, 320px); top: calc(-1 * clamp(24px, 4vw, 64px)); right: 7%; }
+.cloud-b { width: clamp(220px, 30vw, 470px); top: clamp(20px, 4vw, 60px); right: -3vw; opacity: 0.95; animation: drift 26s ease-in-out infinite alternate-reverse; }
+.birds { width: clamp(70px, 7vw, 110px); top: clamp(24px, 3.5vw, 56px); left: 50%; color: #4b5761; }
+.cloud-c { width: clamp(90px, 9vw, 150px); bottom: clamp(30px, 5vw, 70px); left: 6%; animation: drift 18s ease-in-out infinite alternate; }
+.cloud-d { width: clamp(130px, 14vw, 230px); top: clamp(10px, 2vw, 30px); left: 40%; animation: drift 24s ease-in-out infinite alternate-reverse; }
+@keyframes bob { 50% { transform: translateY(-14px) rotate(1.5deg); } }
+@keyframes drift { to { transform: translateX(36px); } }
+@keyframes fly { from { transform: translate(18vw, 14px) rotate(1deg); } to { transform: translate(-16vw, -18px) rotate(-2deg); } }
+@supports (animation-timeline: view()) {
+  .plane { animation: fly linear both; animation-timeline: view(); animation-range: entry 0% exit 100%; }
+}
+
 /* ---------- motion ---------- */
 @keyframes rise { from { transform: translateY(105%); } }
 @keyframes fade { from { opacity: 0; transform: translateY(14px); } }
@@ -290,6 +307,12 @@ h2 .dim { color: var(--mute); }
   .panel { font-size: 12.5px; }
   .term { font-size: 12.5px; padding: 18px; }
   .evening { padding-top: 120px; }
+  .balloon { margin-left: auto; margin-right: 8%; }
+  .cloud-a { left: auto; right: -20px; top: 18px; }
+  .plane { top: -12px; right: 4%; }
+  .cloud-b { top: 8px; right: -60px; }
+  .birds { left: 8%; top: 14px; }
+  .cloud-c, .cloud-d { display: none; }
 }
 </style>
 </head>
@@ -326,6 +349,7 @@ h2 .dim { color: var(--mute); }
         <div class="reveal">
           <h2 id="how-title">You talk. <span class="dim">It does the&nbsp;rest.</span></h2>
           <p class="intro">The whole interface is a menu: what is happening now, the last calls with their titles, and a folder button on each. Everything else happens by itself.</p>
+          <img class="balloon" src="img/balloon.webp" alt="" width="420" height="698" loading="lazy">
         </div>
         <figure class="desktop reveal" aria-label="The app's menu while a call is recorded">
           <div class="menubar" aria-hidden="true">
@@ -393,6 +417,7 @@ h2 .dim { color: var(--mute); }
   </section>
 
   <section aria-labelledby="names-title">
+    <img class="deco cloud-a" src="img/cloud.webp" alt="" width="448" height="294" loading="lazy">
     <div class="wrap split">
       <div class="reveal">
         <h2 id="names-title">Who said it, and <em>what was on&nbsp;screen.</em></h2>
@@ -427,6 +452,7 @@ h2 .dim { color: var(--mute); }
   </section>
 
   <section id="files" aria-labelledby="files-title">
+    <img class="deco plane" src="img/plane.webp" alt="" width="760" height="283" loading="lazy">
     <div class="wrap">
       <div class="split">
         <div class="window reveal"><img src="img/desk.webp" alt="" width="1280" height="960" loading="lazy"></div>
@@ -474,6 +500,14 @@ h2 .dim { color: var(--mute); }
   </section>
 
   <section id="privacy" class="privacy" aria-labelledby="privacy-title">
+    <img class="deco cloud-b" src="img/cloud-big.webp" alt="" width="700" height="442" loading="lazy">
+    <svg class="deco birds" viewBox="0 0 110 60" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M8 22c5-6 10-7 14-2 4-5 9-4 14 2"/>
+      <path d="M44 10c4-5 8-5 11-1 3-4 7-4 11 1"/>
+      <path d="M58 36c5-6 10-7 14-2 4-5 9-4 14 2" opacity=".85"/>
+      <path d="M86 18c3-4 6-4 8-1 2-3 5-3 8 1" opacity=".7"/>
+    </svg>
+    <img class="deco cloud-c" src="img/cloud-small.webp" alt="" width="312" height="194" loading="lazy">
     <div class="wrap">
       <h2 id="privacy-title" class="reveal">The audio <em>never leaves</em> your Mac.</h2>
       <div class="facts">
@@ -495,6 +529,7 @@ h2 .dim { color: var(--mute); }
   </section>
 
   <section id="build" class="build" aria-labelledby="build-title">
+    <img class="deco cloud-d" src="img/cloud.webp" alt="" width="448" height="294" loading="lazy">
     <div class="wrap split">
       <div class="reveal">
         <h2 id="build-title">Build it <em>yourself.</em></h2>
