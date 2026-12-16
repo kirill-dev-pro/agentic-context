@@ -17,7 +17,7 @@
 <link rel="preload" href="img/fields.webp" as="image" fetchpriority="high">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Caveat:wght@600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
 /* Allo (Josh Puckett, SIL OFL 1.1, fonts/Allo-OFL.txt): one variable font for everything.
    Headings are sharp (ROND 0), text is friendly (50), and an emphasised word is the same
@@ -78,7 +78,19 @@ code, kbd, pre, .mono { font-family: var(--mono); font-variation-settings: norma
 .nav { display: flex; gap: 2px; padding: 5px; border-radius: 999px; background: rgb(255 255 255 / 0.5); backdrop-filter: blur(12px); }
 .nav a { padding: 7px 14px; border-radius: 999px; font-size: 14px; font-weight: 500; text-decoration: none; transition: background 0.3s var(--ease); }
 .nav a:hover { background: rgb(255 255 255 / 0.8); }
-.top .right { justify-self: end; }
+.top .right { position: relative; justify-self: end; }
+.btn.small svg { margin-left: -2px; }
+/* a note in pencil under the header: an arrow up to the GitHub button */
+.star-note {
+  position: absolute; top: 46px; right: 34px; display: flex; align-items: flex-end; gap: 0;
+  color: #2c3a44; font-family: 'Caveat', 'Bradley Hand', cursive; font-variation-settings: normal; font-weight: 600;
+  font-size: 25px; line-height: 1; white-space: nowrap; pointer-events: none;
+  transition: opacity 0.4s var(--ease), transform 0.4s var(--ease);
+  animation: fade 0.9s var(--ease) 0.9s both;
+}
+.star-note span { display: block; margin: 0 -4px 6px 0; transform: rotate(-5deg); text-shadow: 0 0 10px rgb(246 240 226 / 0.9); }
+.star-note svg { display: block; width: 58px; height: 52px; overflow: visible; }
+.top[data-scrolled] .star-note { opacity: 0; transform: translateY(-6px); }
 
 /* ---------- buttons ---------- */
 .btn {
@@ -322,6 +334,8 @@ main > section { position: relative; isolation: isolate; overflow-x: clip; }
   .plane { top: -12px; right: 4%; }
   .cloud-b { top: 8px; right: -60px; }
   .birds { left: 8%; top: 14px; }
+  .star-note { right: 26px; top: 44px; font-size: 21px; }
+  .star-note svg { width: 46px; height: 42px; }
   .cloud-c, .cloud-d { display: none; }
 }
 </style>
@@ -336,7 +350,20 @@ main > section { position: relative; isolation: isolate; overflow-x: clip; }
       <a href="#files">Files</a>
       <a href="#privacy">Privacy</a>
     </nav>
-    <div class="right"><a class="btn small light" href="https://github.com/kirill-dev-pro/agentic-context">GitHub</a></div>
+    <div class="right">
+      <a class="btn small light" href="https://github.com/kirill-dev-pro/agentic-context"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.8l2.8 5.8 6.3.9-4.6 4.4 1.1 6.3L12 17.2l-5.6 3 1.1-6.3-4.6-4.4 6.3-.9z"/></svg>GitHub</a>
+      <div class="star-note" aria-hidden="true">
+        <span>Give us a star</span>
+        <svg viewBox="0 0 58 52" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <defs><filter id="pencil"><feTurbulence type="fractalNoise" baseFrequency="1.2" numOctaves="2" seed="3"/><feDisplacementMap in="SourceGraphic" scale="1.6"/></filter></defs>
+          <g filter="url(#pencil)">
+            <path d="M3 44c11 3 24 1 33-7 7-6 11-15 13-26"/>
+            <path d="M3.5 45.5c11 2 23.5 0 32-7.5" opacity=".35"/>
+            <path d="M41 15.5l8-6.5 3 9.6"/>
+          </g>
+        </svg>
+      </div>
+    </div>
   </div>
 </header>
 
