@@ -25,8 +25,8 @@ agents later.
   Transcription Model in the menu; a model not on disk is downloaded when it is chosen.
   Without a choice, Whisper's turbo, or the Whisper model MacWhisper has downloaded.
   Because the sides are apart, the transcript says who spoke: "Me" and "Others".
-- **Says what the call was about.** A language model (Claude Haiku through OpenRouter)
-  reads the transcript and writes a title ("S-Pankki core services mockups", not "Call in Slack"), a
+- **Says what the call was about.** A language model (Claude Haiku through OpenRouter,
+  or one on this Mac: oMLX, LM Studio, Ollama, Apple Intelligence) reads the transcript and writes a title ("S-Pankki core services mockups", not "Call in Slack"), a
   summary of two to four sentences and a few tags, in the call's language.
 - **Files it into a project.** A project is a folder; the model also says which one the
   call belongs to and how sure it is. Sure, the call is moved there and a notification
@@ -47,9 +47,14 @@ already downloaded is used.
 ./build.sh run    # the same, then restart the app from build/
 ```
 
-Titles, summaries and projects need an OpenRouter API key (openrouter.ai/settings/keys):
-the menu's Set OpenRouter API Key… keeps it in the Keychain. Without one, calls are
-recorded and transcribed, and summarized once a key is set.
+Titles, summaries and projects need a language model: OpenRouter with an API key
+(openrouter.ai/settings/keys, kept in the Keychain), a local server (oMLX, LM Studio,
+Ollama), or Apple's on-device model. All of it is set in **Settings…** (⌘,): a checklist
+with a green mark for every part that is ready for a call (microphone, system audio,
+notifications, the speech model, the summaries, the browser extension, automatic
+recording, launch at login) and a button for what is not, then the choices: recording,
+the speech model and its language, the summaries' model, key and language. Calls that
+could not be summarized are summarized again when the model changes.
 
 On the first launch macOS asks for three permissions: **Microphone**, **System Audio
 Recording** (Privacy & Security > Screen & System Audio Recording) and **Notifications**.
@@ -63,7 +68,7 @@ recent calls with their titles (a click opens the transcript; the folder button 
 end of the row, or a click with Option, opens the call's folder; the summary is the
 tooltip), the Calls and Projects folders, Record Calls Automatically, Ignored Apps,
 Transcription Model (the one in use is checked; one not on disk says it will be downloaded,
-and while it is the status line says how far along), Launch at Login.
+and while it is the status line says how far along), Settings… (⌘,), Launch at Login.
 
 ## Where things are
 
@@ -97,7 +102,11 @@ and while it is the status line says how far along), Launch at Login.
 | `keepRawTracks` | `false` | keep `mic.caf` and `system.caf` beside `audio.m4a` |
 | `summarize` | `true` | title, summarize and file each call after its transcript |
 | `projectsFolder` | none | the projects' folder; without it `Projects/` here |
+| `summaryProvider` | `"openrouter"` | where the language model runs: `openrouter`, `local` (a server that speaks OpenAI's API) or `apple` (Apple's on-device model) |
 | `model` | `"anthropic/claude-haiku-5.5"` | the model on OpenRouter (any id from openrouter.ai/models that takes structured outputs) |
+| `localServer` | `""` | the local server's address (`127.0.0.1:8000`); `""`: the first that answers of oMLX (`127.0.0.1:8000`), LM Studio (`localhost:1234`), Ollama (`localhost:11434`) |
+| `localModel` | `""` | the local server's model; `""`: the biggest it offers (by the size in its name), speech and embedding models left out |
+| `localContext` | `16384` | the tokens the local model is loaded with; a call longer than that is read in parts |
 | `summaryLanguage` | `"auto"` | the language of titles and summaries: the call's own, or a code (`ru`) |
 | `fileConfidence` | `0.8` | how sure (0 to 1) the model must be of a project to file a call without asking |
 
@@ -123,13 +132,29 @@ Calls from before the model (no `filing`) are left as they are; `--summarize` re
 
 ### The language model
 
-OpenRouter's chat completions API, with `model` (Claude Haiku 5.5 by default: about a
-tenth of a cent for an hour of talk, some ten seconds an answer). Each call is one request:
-the transcript, the projects, and a JSON schema for the answer. Two things are asked of
-OpenRouter's routing: `data_collection: "deny"` (only providers that do not keep or train
-on what they are sent) and `require_parameters` (only providers that take the schema; when
-none does, the answer is asked for as plain JSON). The key is read from the Keychain, or
-from `OPENROUTER_API_KEY` (for the command line).
+Each call is one request: the transcript, the projects, and a JSON schema for the answer.
+Three places it can run (`summaryProvider`, chosen in Settings):
+
+- **OpenRouter** (`openrouter`): `model`, Claude Haiku 5.5 by default, about a tenth of a
+  cent for an hour of talk, some ten seconds an answer. Two things are asked of OpenRouter's
+  routing: `data_collection: "deny"` (only providers that do not keep or train on what
+  they are sent) and `require_parameters` (only providers that take the schema; when none
+  does, the answer is asked for as plain JSON). The key is read from the Keychain, or from
+  `OPENROUTER_API_KEY` (for the command line).
+- **A local server** (`local`): anything that speaks OpenAI's chat completions, found by
+  itself (oMLX, LM Studio, Ollama) or at `localServer`. Its key, when it wants one, is set
+  in Settings (Keychain); for oMLX on this Mac, its own key from `~/.omlx/settings.json`
+  is used, and only sent back to it. Nothing leaves the Mac. A 50-minute call took 36 s
+  with Qwen4 35B-A3B in oMLX.
+- **Apple Intelligence** (`apple`, macOS 26 and later): Apple's on-device model, free and
+  private, answering in the schema (guided generation). Its context is a few thousand
+  tokens and it does not speak every language (not Russian): a call in a language it does
+  not speak is not summarized, and says why.
+
+A call longer than the model reads at once (the local model's `localContext`, Apple's
+context, a cloud model's four hours) is read in parts first: the model writes notes on
+each part, then titles, summarizes and files the call from its notes. A server that says
+the request is too long gets parts half as big.
 
 ### Meet, Telemost and Teams in the browser: who speaks, and the shared screen (trial)
 
@@ -318,10 +343,10 @@ tail -f /tmp/ctx-test/app.log
 - **The model is a guess.** A title can miss the point of a long call, and a project is
   filed by its name, its `about.md` and its calls' titles: a project with nothing in it yet
   is filed by its name alone. Notifications say what was filed where, with a way to move it.
-- **The transcript leaves the Mac** for the summary: OpenRouter, then the model's
+- **The transcript leaves the Mac** for the summary through OpenRouter, to the model's
   provider; with the browser extension, the participants' names in it too (the
-  screenshots stay on the Mac). `summarize: false` keeps everything on the Mac (no titles,
-  summaries or projects then).
+  screenshots stay on the Mac). A local server or Apple Intelligence keeps it all on the
+  Mac; so does `summarize: false` (no titles, summaries or projects then).
 - **The last six seconds** of an automatic recording are the wait for the microphone to
   stay free.
 - **FaceTime and iPhone calls** go through a system service; their detection is written

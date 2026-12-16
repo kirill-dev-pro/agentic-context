@@ -16,6 +16,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let transcriber = Transcriber()
     private let summarizer = Summarizer()
     private let notifier = Notifier()
+    private var settingsWindow: SettingsWindow?
     private var statusItem: NSStatusItem!
 
     private var recording: Recording?
@@ -453,11 +454,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(status)
         statusLine = status
 
-        if settings.summarize, OpenRouter.apiKey == nil {
+        if settings.summarize, settings.summaryProvider == .openrouter, OpenRouter.apiKey == nil {
             let missing = NSMenuItem(title: "Calls are not summarized: no OpenRouter key", action: nil, keyEquivalent: "")
             missing.isEnabled = false
             menu.addItem(missing)
-            menu.addItem(item("Set OpenRouter API Key…", #selector(askForKey)))
+            menu.addItem(item("Open Settings…", #selector(openSettings)))
         }
 
         if settings.summarize, notifier.allowed == false {
@@ -516,9 +517,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let models = NSMenuItem(title: "Transcription Model", action: nil, keyEquivalent: "")
         models.submenu = modelsMenu()
         menu.addItem(models)
-        if settings.summarize, OpenRouter.apiKey != nil {
-            menu.addItem(item("OpenRouter API Key…", #selector(askForKey)))
-        }
+        menu.addItem(item("Settings…", #selector(openSettings), key: ","))
         let login = item("Launch at Login", #selector(toggleLogin))
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(login)
@@ -772,38 +771,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSWorkspace.shared.open(Paths.projects)
     }
 
-    /// A window for the OpenRouter API key; it goes into the Keychain. The calls that could
-    /// not be summarized without it are summarized now.
-    @objc private func askForKey() {
-        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 22))
-        field.placeholderString = "sk-or-…"
-        let alert = NSAlert()
-        alert.messageText = "OpenRouter API Key"
-        alert.informativeText = "Titles, summaries and projects come from \(settings.model) through OpenRouter: the transcript's text is sent there (never the audio), only to providers that do not keep or train on it. The key is kept in your Keychain. Keys: openrouter.ai/settings/keys"
-        alert.accessoryView = field
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Cancel")
-        if OpenRouter.apiKey != nil { alert.addButton(withTitle: "Remove Key") }
-        NSApp.activate()
-        alert.window.initialFirstResponder = field
-        switch alert.runModal() {
-        case .alertFirstButtonReturn:
-            let key = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !key.isEmpty else { return }
-            do {
-                try Keychain.write(key, account: OpenRouter.keychainAccount)
-                log("settings: the OpenRouter key is saved in the Keychain")
-                for call in CallStore.list() where call.meta.status == .transcribed && call.meta.filing == .failed {
-                    enqueue(call.directory)
-                }
-            } catch {
-                log("settings: could not save the OpenRouter key (\(error))")
-            }
-        case .alertThirdButtonReturn:
-            Keychain.delete(account: OpenRouter.keychainAccount)
-            log("settings: the OpenRouter key is removed")
-        default:
-            break
+    /// Menu actions come on the main thread.
+    @objc private func openSettings() {
+        MainActor.assumeIsolated {
+            if settingsWindow == nil { settingsWindow = SettingsWindow() }
+            settingsWindow?.show(host: self)
         }
     }
 
@@ -881,5 +853,35 @@ private final class Chooser: NSObject {
         guard isNew else { return popup.titleOfSelectedItem }
         let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         return name.isEmpty ? nil : name
+    }
+}
+
+
+extension AppController: SettingsHost {
+    var currentSettings: Settings { settings }
+
+    var notificationsAllowed: Bool? { notifier.allowed }
+
+    /// A change in the settings window: saved, and acted on.
+    func apply(_ new: Settings) {
+        let old = settings
+        settings = new
+        settings.save()
+        log("settings: changed in the settings window")
+        if new.autoRecord != old.autoRecord { evaluate() }
+        if new.transcriptionModel != old.transcriptionModel, let model = SpeechModel.named(new.transcriptionModel), !model.isOnDisk {
+            Task.detached { try? await ModelDownloads.shared.ensure(model) }
+        }
+        let reader = { (settings: Settings) in
+            [settings.summarize.description, settings.summaryProvider.rawValue, settings.model, settings.localServer,
+             settings.localModel, String(settings.localContext), settings.summaryLanguage]
+        }
+        if new.summarize, reader(new) != reader(old) { _ = summarizeFailed() }
+    }
+
+    func summarizeFailed() -> Int {
+        let failed = CallStore.list().filter { $0.meta.status == .transcribed && $0.meta.filing == .failed }
+        failed.forEach { enqueue($0.directory) }
+        return failed.count
     }
 }

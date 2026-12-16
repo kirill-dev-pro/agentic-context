@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 // Agentic Context: a menu bar app that records every call on this Mac and transcribes it
 // with a local Whisper model.
@@ -15,6 +16,7 @@ import AppKit
 //   Agentic Context --tap-test         which way of reading the system audio works here
 //   Agentic Context --hold-mic N       read the microphone for N seconds, as a calling app would (tests)
 //   Agentic Context --menu             print the menu as text (tests)
+//   Agentic Context --settings-snapshot FILE   the settings window as a PNG, never shown (tests)
 //   Agentic Context chrome-extension://…/   started by a browser: the extension's host (BrowserBridge)
 
 let arguments = CommandLine.arguments
@@ -211,6 +213,30 @@ if arguments.contains("--menu") {
     dump(menu, "")
     exit(0)
 }
+if let index = arguments.firstIndex(of: "--settings-snapshot"), index + 1 < arguments.count {
+    // drawn in a window that is never put on screen: no focus is taken, and no Keychain
+    // question either (a test build is not signed as the app)
+    app.setActivationPolicy(.prohibited)
+    Keychain.disabled = true
+    let file = URL(fileURLWithPath: arguments[index + 1])
+    MainActor.assumeIsolated {
+        let model = SettingsModel(host: controller)
+        let view = NSHostingView(rootView: SettingsView(model: model))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 1500), styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = view
+        Task { @MainActor in
+            await model.refresh()
+            try? await Task.sleep(for: .milliseconds(500))
+            view.layoutSubtreeIfNeeded()
+            guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { exit(1) }
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            try? bitmap.representation(using: .png, properties: [:])?.write(to: file)
+            exit(0)
+        }
+    }
+    app.run()
+}
+
 app.delegate = controller
 app.setActivationPolicy(.accessory)
 app.run()

@@ -94,9 +94,19 @@ struct Settings: Codable, Equatable {
     var summarize = true
     /// The projects' folder; nil: Projects/ beside Calls/.
     var projectsFolder: String?
+    /// Where the language model runs: "openrouter", "local" (a server on this Mac: LM
+    /// Studio, Ollama) or "apple" (Apple's on-device model).
+    var summaryProvider = SummaryProvider.openrouter
     /// The model on OpenRouter ("anthropic/claude-sonnet-5.5"). The API key is in the
-    /// Keychain (the menu's OpenRouter API Key…).
+    /// Keychain (Settings).
     var model = Settings.defaultModel
+    /// The local server's address ("127.0.0.1:8000"); "": the first that answers of oMLX,
+    /// LM Studio and Ollama.
+    var localServer = ""
+    /// The local server's model; "": the first it offers.
+    var localModel = ""
+    /// How many tokens the local model is loaded with; a longer call is read in parts.
+    var localContext = 16_384
     /// The language of titles and summaries: "auto" is the call's own, or a code ("ru", "en").
     var summaryLanguage = "auto"
     /// How sure (0...1) the model must be of a project to file a call without asking.
@@ -126,7 +136,11 @@ struct Settings: Codable, Equatable {
         permissionsPrimed = try values.decodeIfPresent(Bool.self, forKey: .permissionsPrimed) ?? defaults.permissionsPrimed
         summarize = try values.decodeIfPresent(Bool.self, forKey: .summarize) ?? defaults.summarize
         projectsFolder = try values.decodeIfPresent(String.self, forKey: .projectsFolder)
+        summaryProvider = (try? values.decodeIfPresent(SummaryProvider.self, forKey: .summaryProvider)) ?? defaults.summaryProvider
         model = try values.decodeIfPresent(String.self, forKey: .model) ?? defaults.model
+        localServer = try values.decodeIfPresent(String.self, forKey: .localServer) ?? defaults.localServer
+        localModel = try values.decodeIfPresent(String.self, forKey: .localModel) ?? defaults.localModel
+        localContext = try values.decodeIfPresent(Int.self, forKey: .localContext) ?? defaults.localContext
         summaryLanguage = try values.decodeIfPresent(String.self, forKey: .summaryLanguage) ?? defaults.summaryLanguage
         fileConfidence = try values.decodeIfPresent(Double.self, forKey: .fileConfidence) ?? defaults.fileConfidence
     }
