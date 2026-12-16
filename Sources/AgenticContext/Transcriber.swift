@@ -1,5 +1,6 @@
 import AVFoundation
 import Accelerate
+import FluidAudio
 import WhisperKit
 
 struct TranscriptSegment: Codable, Equatable {
@@ -42,23 +43,36 @@ struct TranscribeError: Error, CustomStringConvertible {
     let description: String
 }
 
-/// Turns a call's audio.m4a into a transcript with Whisper, on this Mac (WhisperKit, Core
-/// ML). The two channels are transcribed apart, so the text knows who spoke: the left one
-/// is "me", the right one "others".
+/// Turns a call's audio.m4a into a transcript on this Mac, with the speech model the
+/// settings choose (Whisper or Parakeet, on Core ML). The two channels are transcribed
+/// apart, so the text knows who spoke: the left one is "me", the right one "others".
 actor Transcriber {
-    private var pipe: WhisperKit?
-    private var loaded: ModelLocation?
+    private var engine: SpeechEngine?
+    private var loaded: String?
 
     // MARK: The model
 
-    /// The model to use: `modelFolder` from the settings, else one in our own Models
+    /// Where Whisper models are looked for: our own Models folder, then MacWhisper's.
+    static var whisperBases: [URL] {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return [SpeechModel.folder, support.appendingPathComponent("MacWhisper/models/whisperkit", isDirectory: true)]
+    }
+
+    /// Whether a call can be transcribed: the chosen model is on disk or is fetched when
+    /// needed, or, with no choice made, some Whisper model is on disk.
+    static func hasModel(_ settings: Settings) -> Bool {
+        settings.transcriptionModel != nil && SpeechModel.named(settings.transcriptionModel) != nil
+            || SpeechModel.chosen(settings).isOnDisk || findModel(settings) != nil
+    }
+
+    /// A Whisper model on disk: `modelFolder` from the settings, else one in our own Models
     /// folder, else one MacWhisper has downloaded. Nothing is downloaded here.
     static func findModel(_ settings: Settings) -> ModelLocation? {
         let files = FileManager.default
         func isModel(_ url: URL) -> Bool {
             files.fileExists(atPath: url.appendingPathComponent("AudioEncoder.mlmodelc").path)
         }
-        let own = Paths.home.appendingPathComponent("Models", isDirectory: true)
+        let own = SpeechModel.folder
         if let custom = settings.modelFolder, !custom.isEmpty {
             let folder = URL(fileURLWithPath: (custom as NSString).expandingTildeInPath, isDirectory: true)
             guard isModel(folder) else { return nil }
@@ -67,8 +81,7 @@ actor Transcriber {
             let hasTokenizers = files.fileExists(atPath: base.appendingPathComponent("models/openai").path)
             return ModelLocation(folder: folder, tokenizers: hasTokenizers ? base : own)
         }
-        let support = files.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let bases = [own, support.appendingPathComponent("MacWhisper/models/whisperkit", isDirectory: true)]
+        let bases = whisperBases
         // large-v3-v20240930 is large-v3-turbo: close to large-v3 in quality, several times faster
         let preferred = [
             "openai_whisper-large-v3-v20240930", "openai_whisper-large-v3-v20240930_turbo",
@@ -85,33 +98,63 @@ actor Transcriber {
         return nil
     }
 
-    private func whisper(_ settings: Settings) async throws -> (WhisperKit, ModelLocation) {
-        guard let model = Self.findModel(settings) else {
-            throw TranscribeError(description: "no Whisper model found: download one in MacWhisper, or set modelFolder in settings.json to a WhisperKit model folder")
+    /// The engine for the settings' model, loaded once and kept until another is chosen.
+    /// A model chosen in the menu and not on disk yet is downloaded first.
+    private func speechEngine(_ settings: Settings) async throws -> SpeechEngine {
+        enum Choice { case whisper(ModelLocation), parakeet(SpeechModel, AsrModelVersion) }
+        let choice: Choice
+        let model = SpeechModel.chosen(settings)
+        if let custom = settings.modelFolder, !custom.isEmpty {
+            guard let location = Self.findModel(settings) else {
+                throw TranscribeError(description: "modelFolder in settings.json is not a WhisperKit model folder: \(custom)")
+            }
+            choice = .whisper(location)
+        } else {
+            switch model.kind {
+            case .whisper(let variant):
+                if let location = SpeechModel.whisper(variant) {
+                    choice = .whisper(location)
+                } else if settings.transcriptionModel != nil {
+                    try await ModelDownloads.shared.ensure(model)
+                    guard let location = SpeechModel.whisper(variant) else {
+                        throw TranscribeError(description: "\(model.title) was downloaded but is not where it should be")
+                    }
+                    choice = .whisper(location)
+                } else if let location = Self.findModel(settings) {
+                    choice = .whisper(location)  // no choice made: any Whisper model on disk
+                } else {
+                    throw TranscribeError(description: "no speech model on disk: choose one in the menu (Transcription Model), or download Whisper in MacWhisper")
+                }
+            case .parakeet(let version):
+                try await ModelDownloads.shared.ensure(model)
+                choice = .parakeet(model, version)
+            }
         }
-        if let pipe, loaded?.folder == model.folder { return (pipe, model) }
+        let key: String
+        switch choice {
+        case .whisper(let location): key = location.folder.path
+        case .parakeet(let model, _): key = model.id
+        }
+        if let engine, loaded == key { return engine }
+        await unload()
         let started = Date()
-        let config = WhisperKitConfig(
-            modelFolder: model.folder.path,
-            tokenizerFolder: model.tokenizers,
-            verbose: false,
-            logLevel: .error,
-            prewarm: false,
-            load: true,
-            download: false
-        )
-        let pipe = try await WhisperKit(config)
-        log("transcriber: loaded \(model.name) in \(String(format: "%.1f", Date().timeIntervalSince(started))) s")
-        self.pipe = pipe
-        loaded = model
-        return (pipe, model)
+        let engine: SpeechEngine
+        switch choice {
+        case .whisper(let location): engine = try await WhisperEngine(location)
+        case .parakeet(let model, let version): engine = try await ParakeetEngine(model, version: version)
+        }
+        log("transcriber: loaded \(engine.name) in \(String(format: "%.1f", Date().timeIntervalSince(started))) s")
+        self.engine = engine
+        loaded = key
+        return engine
     }
 
-    /// Frees the model's memory (well over a gigabyte); it is loaded again for the next call.
+    /// Frees the model's memory (well over a gigabyte for Whisper); it is loaded again for
+    /// the next call.
     func unload() async {
-        guard let pipe else { return }
-        await pipe.unloadModels()
-        self.pipe = nil
+        guard let engine else { return }
+        await engine.unload()
+        self.engine = nil
         loaded = nil
         log("transcriber: model unloaded")
     }
@@ -154,7 +197,7 @@ actor Transcriber {
     }
 
     func transcribe(audio: URL, settings: Settings) async throws -> Transcript {
-        let (pipe, model) = try await whisper(settings)
+        let engine = try await speechEngine(settings)
         let analysis = try Self.analyze(audio)
         let speakers = ["me", "others"]
         var blocks: [Block] = []
@@ -166,21 +209,11 @@ actor Transcriber {
         }
         blocks.sort { $0.start < $1.start }
 
-        var language = settings.language.lowercased()
-        if language.isEmpty || language == "auto" {
-            language = await detectLanguage(pipe, audio, blocks, gains: analysis.channels.map(\.gain))
+        // one language for the call; a model that does not tell (Parakeet) finds it as it goes
+        var language: String? = settings.language.lowercased()
+        if language?.isEmpty != false || language == "auto" {
+            language = await detectLanguage(engine, audio, blocks, gains: analysis.channels.map(\.gain))
         }
-        let options = DecodingOptions(
-            task: .transcribe,
-            language: language,
-            temperature: 0,
-            temperatureFallbackCount: 3,
-            usePrefillPrompt: true,
-            detectLanguage: false,
-            skipSpecialTokens: true,
-            withoutTimestamps: false,
-            suppressBlank: true
-        )
 
         var segments: [TranscriptSegment] = []
         var faint = 0, doubted = 0, retried = 0
@@ -204,23 +237,20 @@ actor Transcriber {
                     index = next
                 }
             }
-            var results = try await pipe.transcribe(audioArray: samples, decodeOptions: options)
-            // now and then Whisper gives no words for a stretch of plain speech (its first word
-            // seemed too unlikely, at every temperature): once more without that check
-            if results.flatMap(\.segments).allSatisfy({ Self.clean($0.text).isEmpty }), channel.spoken(block.start, block.end) >= 1.5 {
-                var again = options
-                again.firstTokenLogProbThreshold = nil
-                results = try await pipe.transcribe(audioArray: samples, decodeOptions: again)
+            var heard = try await engine.transcribe(samples, language: language, insist: false)
+            // a stretch of plain speech that gave no words is read once more (Whisper's first
+            // word can seem too unlikely at every temperature)
+            if engine is WhisperEngine, heard.allSatisfy({ Self.clean($0.text).isEmpty }), channel.spoken(block.start, block.end) >= 1.5 {
+                heard = try await engine.transcribe(samples, language: language, insist: true)
                 retried += 1
             }
-            for segment in results.flatMap(\.segments) {
+            for segment in heard {
                 let text = Self.clean(segment.text)
-                let start = Self.hundredths(block.start + Double(max(0, segment.start)))
-                let end = Self.hundredths(min(block.end, block.start + Double(segment.end)))
+                let start = Self.hundredths(block.start + segment.start)
+                let end = Self.hundredths(min(block.end, block.start + segment.end))
                 if ProcessInfo.processInfo.environment["AGENTIC_CONTEXT_DEBUG"] != nil {
-                    log(String(format: "debug: %@ block %.1f-%.1f seg %.1f-%.1f logprob %.2f nospeech %.2f compression %.2f peak %.1f spoken %.2f: %@",
-                               speakers[block.channel], block.start, block.end, segment.start, segment.end,
-                               segment.avgLogprob, segment.noSpeechProb, segment.compressionRatio,
+                    log(String(format: "debug: %@ block %.1f-%.1f seg %.1f-%.1f %@ peak %.1f spoken %.2f: %@",
+                               speakers[block.channel], block.start, block.end, segment.start, segment.end, segment.scores,
                                channel.peak(start, end) - (channel.speech ?? 0), channel.spoken(start, end), text))
                 }
                 guard !text.isEmpty, !Self.isHallucination(text) else { continue }
@@ -229,9 +259,9 @@ actor Transcriber {
                     faint += 1
                     continue
                 }
-                // Whisper's own doubt (a mean log probability under -1, for the whole window)
-                // is noise read as words, unless the segment holds a second of speech
-                if segment.avgLogprob < -1, channel.spoken(start, end) < 1 {
+                // the model's own doubt (Whisper: a mean log probability under -1, for the
+                // whole window) is noise read as words, unless the segment holds a second of speech
+                if segment.doubtful, channel.spoken(start, end) < 1 {
                     doubted += 1
                     continue
                 }
@@ -239,7 +269,7 @@ actor Transcriber {
             }
         }
         if faint + doubted > 0 {
-            log("transcriber: left out \(faint) segments over sounds too faint to be speech and \(doubted) Whisper doubted")
+            log("transcriber: left out \(faint) segments over sounds too faint to be speech and \(doubted) the model doubted")
         }
         if retried > 0 { log("transcriber: \(retried) stretches of speech gave no words and were read again") }
         // only when the microphone hears the loudspeakers: with headphones, the same words on
@@ -252,11 +282,14 @@ actor Transcriber {
             }
         }
         segments.sort { ($0.start, $0.speaker) < ($1.start, $1.speaker) }
-        return Transcript(language: language, model: model.name, duration: analysis.duration, segments: segments)
+        let spoken = language ?? languageOf(segments.map(\.text)) ?? "unknown"
+        return Transcript(language: spoken, model: engine.name, duration: analysis.duration, segments: segments)
     }
 
-    /// One language for the whole call, voted by its three longest stretches of speech.
-    private func detectLanguage(_ pipe: WhisperKit, _ audio: URL, _ blocks: [Block], gains: [Float]) async -> String {
+    /// One language for the whole call, voted by its three longest stretches of speech; nil
+    /// when the model does not tell.
+    private func detectLanguage(_ engine: SpeechEngine, _ audio: URL, _ blocks: [Block], gains: [Float]) async -> String? {
+        guard engine is WhisperEngine else { return nil }
         var votes: [String: Double] = [:]
         for block in blocks.sorted(by: { $0.length > $1.length }).prefix(3) where block.length >= 1.5 {
             guard var samples = try? AudioProcessor.loadAudioAsFloatArray(
@@ -265,10 +298,10 @@ actor Transcriber {
             else { continue }
             let count = samples.count
             samples.withUnsafeMutableBufferPointer { Levels.apply(gains[block.channel], to: $0.baseAddress!, count: count) }
-            guard let detected = try? await pipe.detectLangauge(audioArray: samples) else { continue }
-            votes[detected.language, default: 0] += min(block.length, 30)
+            guard let detected = await engine.language(of: samples) else { continue }
+            votes[detected, default: 0] += min(block.length, 30)
         }
-        return votes.max { $0.value < $1.value }?.key ?? "en"
+        return votes.max { $0.value < $1.value }?.key
     }
 
     // MARK: Where the speech is

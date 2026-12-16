@@ -19,8 +19,12 @@ agents later.
   track, everything the Mac plays is the other, taken with a Core Audio process tap: no
   virtual audio driver, no bot in the call. They are kept as the left and the right channel
   of one file.
-- **Transcribes on the Mac.** WhisperKit (Whisper on Core ML) with a model already on
-  disk. Because the sides are apart, the transcript says who spoke: "Me" and "Others".
+- **Transcribes on the Mac,** with the speech model you choose, on Core ML: OpenAI's
+  Whisper (WhisperKit) large-v3 turbo, large-v3 or small, 99 languages; or NVIDIA's
+  Parakeet (FluidAudio): TDT v3 or Ultra, 25 European languages, or TDT v2, English only.
+  Transcription Model in the menu; a model not on disk is downloaded when it is chosen.
+  Without a choice, Whisper's turbo, or the Whisper model MacWhisper has downloaded.
+  Because the sides are apart, the transcript says who spoke: "Me" and "Others".
 - **Says what the call was about.** A language model (Claude Haiku through OpenRouter)
   reads the transcript and writes a title ("S-Pankki core services mockups", not "Call in Slack"), a
   summary of two to four sentences and a few tags, in the call's language.
@@ -29,13 +33,14 @@ agents later.
   says where, with buttons to move it. Not sure, a notification asks: one of the projects it
   thought of, a new project under the name it proposes or one you type, Choose… (a window
   with every project), or Don't File. The same choices are in the menu under Needs a Project.
-- **Stays out of the way.** No timers while idle (0% CPU); Whisper is loaded for a
-  transcription and freed after it.
+- **Stays out of the way.** No timers while idle (0% CPU); the speech model is loaded for
+  a transcription and freed after it.
 
 ## Build and run
 
-Needs macOS 15 or later on Apple Silicon, Xcode's command line tools, and a WhisperKit
-model on disk (see below).
+Needs macOS 15 or later on Apple Silicon and Xcode's command line tools. The speech model
+is chosen in the menu and downloaded then (0.5 to 3 GB), or a Whisper model MacWhisper has
+already downloaded is used.
 
 ```sh
 ./build.sh        # build/Agentic Context.app, signed with your Apple Development certificate
@@ -56,8 +61,9 @@ The menu: the state (waiting, recording with a clock, transcribing, summarizing)
 Start/Stop Recording by hand, the calls waiting for a project (each with its choices), the
 recent calls with their titles (a click opens the transcript; the folder button at the
 end of the row, or a click with Option, opens the call's folder; the summary is the
-tooltip), the Calls and Projects folders, Record Calls Automatically, Ignored Apps, Launch
-at Login.
+tooltip), the Calls and Projects folders, Record Calls Automatically, Ignored Apps,
+Transcription Model (the one in use is checked; one not on disk says it will be downloaded,
+and while it is the status line says how far along), Launch at Login.
 
 ## Where things are
 
@@ -68,6 +74,7 @@ at Login.
 | `Calls/<date time app>/` | a call not filed in a project; once the model has read it, `<date time title>` |
 | `Projects/<project>/<date time title>/` | a call filed in a project: the same files |
 | `Projects/<project>/about.md` | optional: what the project is, in your words; the model reads it when it files a call |
+| `Models/` | speech models downloaded from the menu: Whisper's in `models/argmaxinc/whisperkit-coreml/`, Parakeet's in a folder each |
 | `…/meta.json` | the app, the times (`clock`: the first sample, to the millisecond), the state (`recording`, `recorded`, `transcribing`, `transcribed`, `failed`), each track's peak level; `meeting` and `participants` when the browser extension saw the call; then the model's `title`, `summary`, `tags`, `filing` (below), `project`, `suggestions`, `newProject`, `confidence` |
 | `Calls/…/audio.m4a` | AAC, stereo: left is the microphone, right is the system's audio |
 | `Calls/…/transcript.md` | the conversation in turns, for reading |
@@ -84,7 +91,8 @@ at Login.
 | `autoRecord` | `true` | start and stop by itself |
 | `ignoredApps` | dictation tools, voice assistants, recorders | bundle identifiers whose use of the microphone is not a call; edited from the menu |
 | `language` | `"auto"` | `auto` detects one language per call; or a Whisper code (`ru`, `en`) |
-| `modelFolder` | none | a WhisperKit model folder; without it the first of: `Models/` here, MacWhisper's models |
+| `transcriptionModel` | none | the speech model, set from the menu: `whisper-large-v3-turbo`, `whisper-large-v3`, `whisper-small`, `parakeet-v3`, `parakeet-ultra`, `parakeet-v2`; none: Whisper's turbo, or the Whisper model MacWhisper has |
+| `modelFolder` | none | a WhisperKit model folder, which wins over `transcriptionModel` |
 | `minimumCallSeconds` | `15` | shorter automatic recordings are thrown away |
 | `keepRawTracks` | `false` | keep `mic.caf` and `system.caf` beside `audio.m4a` |
 | `summarize` | `true` | title, summarize and file each call after its transcript |
@@ -213,8 +221,8 @@ Each call gets a folder in `Browser/`:
    writer fills the silence between them, and both tracks stay aligned.
 4. `CallStore.mixdown` writes the two tracks into `audio.m4a` and removes them.
 5. `Transcriber` finds the stretches of speech in each channel (Whisper invents text for
-   silence, and each side is silent about half of a call), gives them to Whisper in pieces
-   of at most 28 seconds, and merges the two channels' segments by time. Three things make
+   silence, and each side is silent about half of a call), gives them to the speech model
+   in pieces of at most 28 seconds, and merges the two channels' segments by time. Three things make
    a raw microphone track readable:
    - **Speech is looked for in the voice band** (300-3400 Hz), where quiet speech stands
      15-20 dB above a room's noise; over the whole spectrum it stands 5-8 dB above.
@@ -235,7 +243,11 @@ Each call gets a folder in `Browser/`:
    the credits it invents for silence, and segments of a piece Whisper itself doubts (mean
    log probability under -1) unless they hold a second of speech: the doubt is the whole
    piece's, and one mumbled word would take 28 seconds of plain speech with it. A piece of
-   plain speech Whisper gives no words for is read once more.
+   plain speech Whisper gives no words for is read once more. Parakeet, a transducer,
+   seldom writes words that were not said; it gives a time for every word, and its words
+   are made into sentences at their full stops and at pauses longer than 0.8 s. It does not
+   say the language: one it finds itself as it goes, and the transcript's is read from the
+   text (Apple's NaturalLanguage).
 6. `Summarizer` gives the transcript, the projects (names, `about.md`, the titles of their
    recent calls) and the call's app and time to the language model, which answers with a
    title, a summary, tags, a project with how sure it is (0 to 1), other projects it could
@@ -265,7 +277,7 @@ everything the app keeps, so tests never touch the real calls; pass it with `ope
 | | |
 | --- | --- |
 | `--list` | every audio process, who reads the microphone, the app each resolves to |
-| `--transcribe DIR` | transcribe a call's folder again (`audio.m4a`, or the two `.caf` tracks); `AGENTIC_CONTEXT_DEBUG=1` logs every segment with Whisper's scores |
+| `--transcribe DIR [--model ID]` | transcribe a call's folder again (`audio.m4a`, or the two `.caf` tracks), with the settings' model or `ID` (one of `transcriptionModel`'s); `AGENTIC_CONTEXT_DEBUG=1` logs every segment with the model's scores |
 | `--summarize DIR…` | have the model read transcribed calls (again, or older ones): it prints each call's folder and meta.json; a call it is sure of is filed, the others wait in the running app's menu |
 | `--file DIR [NAME]` | file a call into project NAME (made if there is none); without NAME, out of the projects |
 | `--context DIR…` | read the browser extension's sessions (`Browser/`) into transcribed calls again: names, screenshots, participants; transcript.md is written anew |

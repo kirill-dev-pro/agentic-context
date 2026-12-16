@@ -438,8 +438,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return "Recording \(recording.app?.name ?? "by hand"): \(clock(recording.elapsed))"
         }
         let waiting = queue.count + (working == nil ? 0 : 1)
+        if let downloading = ModelProgress.shared.status {
+            return waiting == 0 ? downloading : "\(downloading) \(waiting == 1 ? "A call waits" : "\(waiting) calls wait") for it"
+        }
         if waiting > 0 { return waiting == 1 ? "\(phase) a call…" : "\(phase) a call, \(waiting - 1) more waiting…" }
-        if Transcriber.findModel(settings) == nil { return "No Whisper model found: calls are recorded, not transcribed" }
+        if !Transcriber.hasModel(settings) { return "No speech model: calls are recorded, not transcribed" }
         return settings.autoRecord ? "Waiting for a call" : "Automatic recording is off"
     }
 
@@ -510,6 +513,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let ignored = NSMenuItem(title: "Ignored Apps", action: nil, keyEquivalent: "")
         ignored.submenu = ignoredMenu()
         menu.addItem(ignored)
+        let models = NSMenuItem(title: "Transcription Model", action: nil, keyEquivalent: "")
+        models.submenu = modelsMenu()
+        menu.addItem(models)
         if settings.summarize, OpenRouter.apiKey != nil {
             menu.addItem(item("OpenRouter API Key…", #selector(askForKey)))
         }
@@ -615,6 +621,31 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return entry
     }
 
+    /// The speech models: the one in use is checked; one not on disk says how big its
+    /// download is, and choosing it starts the download.
+    private func modelsMenu() -> NSMenu {
+        let menu = NSMenu()
+        let custom = settings.modelFolder.map { ($0 as NSString).lastPathComponent }
+        if let custom {
+            let entry = NSMenuItem(title: custom, action: nil, keyEquivalent: "")
+            entry.subtitle = "modelFolder in settings.json"
+            entry.state = .on
+            entry.isEnabled = false
+            menu.addItem(entry)
+            menu.addItem(.separator())
+        }
+        let current = SpeechModel.chosen(settings)
+        for model in SpeechModel.all {
+            let entry = item(model.title, #selector(chooseModel(_:)))
+            let where_ = model.isOnDisk ? nil : ModelProgress.shared.isDownloading(model) ? "downloading…" : "download"
+            entry.subtitle = [model.note, where_].compactMap { $0 }.joined(separator: " · ")
+            entry.state = custom == nil && model == current ? .on : .off
+            entry.representedObject = model.id
+            menu.addItem(entry)
+        }
+        return menu
+    }
+
     private func ignoredMenu() -> NSMenu {
         let menu = NSMenu()
         func name(_ bundleID: String) -> String? {
@@ -677,6 +708,29 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         settings.save()
         evaluate()
+    }
+
+    /// The next call is transcribed with this model; one not on disk is downloaded now.
+    @objc private func chooseModel(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, let model = SpeechModel.named(id) else { return }
+        settings.transcriptionModel = model.id
+        settings.modelFolder = nil
+        settings.save()
+        log("settings: calls are transcribed with \(model.title) from now on")
+        guard !model.isOnDisk else { return }
+        Task.detached {
+            do {
+                try await ModelDownloads.shared.ensure(model)
+            } catch {
+                await MainActor.run {
+                    let alert = NSAlert()
+                    alert.messageText = "\(model.title) could not be downloaded"
+                    alert.informativeText = "\(error.localizedDescription)\n\nIt is tried again when the next call is transcribed."
+                    NSApp.activate()
+                    alert.runModal()
+                }
+            }
+        }
     }
 
     @objc private func toggleAuto() {

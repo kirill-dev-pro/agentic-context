@@ -75,8 +75,12 @@ struct Settings: Codable, Equatable {
     var ignoredApps = Settings.defaultIgnoredApps
     /// "auto" (detected per call), or a Whisper language code such as "ru" or "en".
     var language = "auto"
-    /// A WhisperKit model folder (the one that holds AudioEncoder.mlmodelc). nil: found
-    /// automatically (see Transcriber.findModel).
+    /// The speech-to-text model (SpeechModel.all: "whisper-large-v3-turbo", "parakeet-v3",
+    /// …), chosen in the menu and downloaded when chosen. nil: Whisper's turbo, or the
+    /// Whisper model MacWhisper has.
+    var transcriptionModel: String?
+    /// A WhisperKit model folder (the one that holds AudioEncoder.mlmodelc); it wins over
+    /// transcriptionModel. nil: see Transcriber.findModel.
     var modelFolder: String?
     /// A call the app started by itself and that was shorter than this is thrown away.
     var minimumCallSeconds = 15.0
@@ -115,6 +119,7 @@ struct Settings: Codable, Equatable {
         autoRecord = try values.decodeIfPresent(Bool.self, forKey: .autoRecord) ?? defaults.autoRecord
         ignoredApps = try values.decodeIfPresent([String].self, forKey: .ignoredApps) ?? defaults.ignoredApps
         language = try values.decodeIfPresent(String.self, forKey: .language) ?? defaults.language
+        transcriptionModel = try values.decodeIfPresent(String.self, forKey: .transcriptionModel)
         modelFolder = try values.decodeIfPresent(String.self, forKey: .modelFolder)
         minimumCallSeconds = try values.decodeIfPresent(Double.self, forKey: .minimumCallSeconds) ?? defaults.minimumCallSeconds
         keepRawTracks = try values.decodeIfPresent(Bool.self, forKey: .keepRawTracks) ?? defaults.keepRawTracks

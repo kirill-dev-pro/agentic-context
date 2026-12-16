@@ -5,7 +5,8 @@ import AppKit
 //
 //   Agentic Context                    the app
 //   Agentic Context --list             the processes Core Audio knows, who reads the microphone
-//   Agentic Context --transcribe DIR   transcribe a call's folder (audio.m4a, or the two tracks)
+//   Agentic Context --transcribe DIR [--model ID]   transcribe a call's folder (audio.m4a, or the two
+//                                      tracks), with the settings' model or ID (SpeechModel.all)
 //   Agentic Context --summarize DIR…   title, summarize and file transcribed calls (also older ones)
 //   Agentic Context --context DIR…     the others' names and the shared screen from the browser extension
 //   Agentic Context --file DIR [NAME]  file a call into project NAME (made if new); no NAME: into none
@@ -74,13 +75,22 @@ if let index = arguments.firstIndex(of: "--hold-mic") {
 
 if let index = arguments.firstIndex(of: "--transcribe"), index + 1 < arguments.count {
     let directory = URL(fileURLWithPath: arguments[index + 1], isDirectory: true)
+    var settings = Settings.load()
+    if let flag = arguments.firstIndex(of: "--model"), flag + 1 < arguments.count {
+        guard SpeechModel.named(arguments[flag + 1]) != nil else {
+            print("no such model: \(arguments[flag + 1]); one of: \(SpeechModel.all.map(\.id).joined(separator: ", "))")
+            exit(2)
+        }
+        settings.transcriptionModel = arguments[flag + 1]
+        settings.modelFolder = nil
+    }
     if CallStore.read(directory) == nil {
         CallStore.write(
             CallMeta(id: directory.lastPathComponent, app: nil, trigger: "manual", started: Date(), status: .recorded),
             to: directory)
     }
-    Task.detached {
-        await Transcriber().process(directory, settings: Settings.load())
+    Task.detached { [settings] in
+        await Transcriber().process(directory, settings: settings)
         Log.flush()
         exit(CallStore.read(directory)?.status == .transcribed ? 0 : 1)
     }
