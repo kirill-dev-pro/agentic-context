@@ -7,14 +7,20 @@ import AppKit
 //   Agentic Context --list             the processes Core Audio knows, who reads the microphone
 //   Agentic Context --transcribe DIR   transcribe a call's folder (audio.m4a, or the two tracks)
 //   Agentic Context --summarize DIR…   title, summarize and file transcribed calls (also older ones)
+//   Agentic Context --context DIR…     the others' names and the shared screen from the browser extension
 //   Agentic Context --file DIR [NAME]  file a call into project NAME (made if new); no NAME: into none
 //   Agentic Context --openrouter-key   read the OpenRouter API key from stdin into the Keychain
 //   Agentic Context --self-test N      record N seconds, transcribe, quit
 //   Agentic Context --tap-test         which way of reading the system audio works here
 //   Agentic Context --hold-mic N       read the microphone for N seconds, as a calling app would (tests)
 //   Agentic Context --menu             print the menu as text (tests)
+//   Agentic Context chrome-extension://…/   started by a browser: the extension's host (BrowserBridge)
 
 let arguments = CommandLine.arguments
+
+if BrowserBridge.isHostLaunch(arguments) {
+    BrowserBridge.runHost()
+}
 
 if arguments.contains("--list") {
     print(CallDetector.describeProcesses())
@@ -106,6 +112,33 @@ if let index = arguments.firstIndex(of: "--summarize"), index + 1 < arguments.co
         exit(failed ? 1 : 0)
     }
     dispatchMain()
+}
+
+if let index = arguments.firstIndex(of: "--context"), index + 1 < arguments.count {
+    // what the browser extension saw (Browser/), put into transcribed calls again: the
+    // others' names, the screenshots, the participants; transcript.md is written anew
+    var failed = false
+    for path in arguments[(index + 1)...].filter({ !$0.hasPrefix("--") }) {
+        let directory = URL(fileURLWithPath: path, isDirectory: true)
+        guard var meta = CallStore.read(directory), var transcript = CallStore.transcript(in: directory) else {
+            log("context: \(directory.lastPathComponent) has no transcript")
+            failed = true
+            continue
+        }
+        BrowserContext.apply(to: &transcript, meta: &meta, in: directory)
+        do {
+            try CallStore.write(transcript, named: CallStore.transcriptData, to: directory)
+            CallStore.write(meta, to: directory)
+            CallStore.writeTranscriptText(meta, in: directory)
+            let named = transcript.segments.filter { $0.name != nil }.count
+            print("\(directory.path)\n  \(meta.meeting ?? "no browser session"): \((meta.participants ?? []).joined(separator: ", ")); \(named) segments named, \(transcript.shots?.count ?? 0) screenshots")
+        } catch {
+            log("context: \(directory.lastPathComponent): \(error)")
+            failed = true
+        }
+    }
+    Log.flush()
+    exit(failed ? 1 : 0)
 }
 
 if arguments.contains("--openrouter-key") {

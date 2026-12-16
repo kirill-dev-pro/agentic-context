@@ -1,0 +1,75 @@
+{
+  "manifest_version": 3,
+  "name": "Agentic Context",
+  "version": "0.3.0",
+  "description": "Tells the Agentic Context app who is in a call in Google Meet, Yandex Telemost or Microsoft Teams, who speaks when, and what is shown when someone shares a screen.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwfHOtJXzIOkUylR2tox5iMuY1XpgzKp4NWDoMp4rv0y4b1sk5mSFruSVcyzcFxMH8dFws3QmcI+00dc8kN0NemqIcNbdIkNm0sjCmR1Yf0kUkpiWWP2Tq9RRLuO2kbjoxzFplItb7fIjdr6p1wvV/rQMG5dPOHagvVHoDywGjp0MhYBPKnYx3LxUcAZOC53SMdwPr+ku7J5tTNbqyAjG1vaftrKUccd1e4Azfj1u/ulkdaqarwVbHgo03D9U7U9Uft5qwiJCqBgvAhRUJhHE1OQWMBoIi/yuYaIVoxorzp/UEHFTRO+lLfz4EXPsfkONhVSGt/BsO17Dz4XDrFBIqwIDAQAB",
+  "minimum_chrome_version": "116",
+  "permissions": [
+    "nativeMessaging"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Agentic Context"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://meet.google.com/*"
+      ],
+      "js": [
+        "core.js",
+        "meet.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://telemost.yandex.ru/*",
+        "https://telemost.360.yandex.ru/*",
+        "https://telemost.yandex.com/*"
+      ],
+      "js": [
+        "core.js",
+        "telemost.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "https://teams.microsoft.com/*",
+        "https://teams.live.com/*",
+        "https://teams.cloud.microsoft/*"
+      ],
+      "js": [
+        "core.js",
+        "teams.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "https://meet.google.com/*",
+        "https://telemost.yandex.ru/*",
+        "https://telemost.360.yandex.ru/*",
+        "https://telemost.yandex.com/*",
+        "https://teams.microsoft.com/*",
+        "https://teams.live.com/*",
+        "https://teams.cloud.microsoft/*"
+      ],
+      "js": [
+        "bridge.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ]
+}

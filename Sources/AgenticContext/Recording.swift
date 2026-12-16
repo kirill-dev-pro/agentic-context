@@ -36,6 +36,7 @@ final class Recording {
         micWriter = try TrackWriter(url: directory.appendingPathComponent(CallStore.micTrack), startHost: startHost)
         systemWriter = try TrackWriter(url: directory.appendingPathComponent(CallStore.systemTrack), startHost: startHost)
         meta = CallMeta(id: id, app: app, trigger: trigger, started: started, status: .recording)
+        meta.clock = started.timeIntervalSince1970
         CallStore.write(meta, to: directory)
     }
 

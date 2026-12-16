@@ -8,6 +8,18 @@ struct TranscriptSegment: Codable, Equatable {
     var start: Double
     var end: Double
     var text: String
+    /// Who of the others it was, when the meeting app said so (BrowserContext).
+    var name: String?
+
+    /// How the transcript names the speaker.
+    var label: String { speaker == "me" ? "Me" : name ?? "Others" }
+}
+
+/// A screenshot of a shared screen in the call's folder (shots/), `at` seconds into it.
+struct TranscriptShot: Codable, Equatable {
+    var at: Double
+    var file: String
+    var presenter: String?
 }
 
 /// transcript.json.
@@ -16,6 +28,7 @@ struct Transcript: Codable {
     var model: String
     var duration: Double
     var segments: [TranscriptSegment]
+    var shots: [TranscriptShot]?
 }
 
 /// A WhisperKit model on disk, and the folder its tokenizer is looked up in.
@@ -118,7 +131,9 @@ actor Transcriber {
             CallStore.write(meta, to: directory)
 
             let started = Date()
-            let transcript = try await transcribe(audio: directory.appendingPathComponent(CallStore.audio), settings: settings)
+            var transcript = try await transcribe(audio: directory.appendingPathComponent(CallStore.audio), settings: settings)
+            // the others' names and the shared screen, when the browser extension saw the call
+            BrowserContext.apply(to: &transcript, meta: &meta, in: directory)
             meta.language = transcript.language
             meta.model = transcript.model
             if meta.duration == nil { meta.duration = transcript.duration }
@@ -168,6 +183,7 @@ actor Transcriber {
         )
 
         var segments: [TranscriptSegment] = []
+        var faint = 0, doubted = 0, retried = 0
         for block in blocks {
             var samples = try AudioProcessor.loadAudioAsFloatArray(
                 fromPath: audio.path, channelMode: .specificChannel(block.channel), startTime: block.start, endTime: block.end)
@@ -188,26 +204,54 @@ actor Transcriber {
                     index = next
                 }
             }
-            let results = try await pipe.transcribe(audioArray: samples, decodeOptions: options)
+            var results = try await pipe.transcribe(audioArray: samples, decodeOptions: options)
+            // now and then Whisper gives no words for a stretch of plain speech (its first word
+            // seemed too unlikely, at every temperature): once more without that check
+            if results.flatMap(\.segments).allSatisfy({ Self.clean($0.text).isEmpty }), channel.spoken(block.start, block.end) >= 1.5 {
+                var again = options
+                again.firstTokenLogProbThreshold = nil
+                results = try await pipe.transcribe(audioArray: samples, decodeOptions: again)
+                retried += 1
+            }
             for segment in results.flatMap(\.segments) {
                 let text = Self.clean(segment.text)
-                if ProcessInfo.processInfo.environment["AGENTIC_CONTEXT_DEBUG"] != nil {
-                    log(String(format: "debug: %@ block %.1f-%.1f seg %.1f-%.1f logprob %.2f nospeech %.2f compression %.2f: %@",
-                               speakers[block.channel], block.start, block.end, segment.start, segment.end,
-                               segment.avgLogprob, segment.noSpeechProb, segment.compressionRatio, text))
-                }
-                // Whisper's own doubt (a mean log probability under -1) is noise read as words
-                guard !text.isEmpty, segment.avgLogprob >= -1, !Self.isHallucination(text) else { continue }
                 let start = Self.hundredths(block.start + Double(max(0, segment.start)))
                 let end = Self.hundredths(min(block.end, block.start + Double(segment.end)))
+                if ProcessInfo.processInfo.environment["AGENTIC_CONTEXT_DEBUG"] != nil {
+                    log(String(format: "debug: %@ block %.1f-%.1f seg %.1f-%.1f logprob %.2f nospeech %.2f compression %.2f peak %.1f spoken %.2f: %@",
+                               speakers[block.channel], block.start, block.end, segment.start, segment.end,
+                               segment.avgLogprob, segment.noSpeechProb, segment.compressionRatio,
+                               channel.peak(start, end) - (channel.speech ?? 0), channel.spoken(start, end), text))
+                }
+                guard !text.isEmpty, !Self.isHallucination(text) else { continue }
+                // words over a sound far quieter than this side's speech
+                if let speech = channel.speech, channel.peak(start, end) < speech - Self.fainter {
+                    faint += 1
+                    continue
+                }
+                // Whisper's own doubt (a mean log probability under -1, for the whole window)
+                // is noise read as words, unless the segment holds a second of speech
+                if segment.avgLogprob < -1, channel.spoken(start, end) < 1 {
+                    doubted += 1
+                    continue
+                }
                 segments.append(TranscriptSegment(speaker: speakers[block.channel], start: start, end: max(start, end), text: text))
             }
         }
-        let heard = segments.count
-        segments = Self.withoutEcho(segments).sorted { ($0.start, $0.speaker) < ($1.start, $1.speaker) }
-        if segments.count < heard {
-            log("transcriber: dropped \(heard - segments.count) microphone segments that repeat the other side (the loudspeakers' echo)")
+        if faint + doubted > 0 {
+            log("transcriber: left out \(faint) segments over sounds too faint to be speech and \(doubted) Whisper doubted")
         }
+        if retried > 0 { log("transcriber: \(retried) stretches of speech gave no words and were read again") }
+        // only when the microphone hears the loudspeakers: with headphones, the same words on
+        // both sides are a conversation ("Yes, the URL." after "…the URL")
+        if analysis.channels.first?.echo.contains(true) == true {
+            let heard = segments.count
+            segments = Self.withoutEcho(segments)
+            if segments.count < heard {
+                log("transcriber: dropped \(heard - segments.count) microphone segments that repeat the other side (the loudspeakers' echo)")
+            }
+        }
+        segments.sort { ($0.start, $0.speaker) < ($1.start, $1.speaker) }
         return Transcript(language: language, model: model.name, duration: analysis.duration, segments: segments)
     }
 
@@ -244,7 +288,32 @@ actor Transcriber {
         var regions: [(start: Double, end: Double)]
         var gain: Float
         var echo: [Bool] = []
+        /// The voice band's level, frame by frame, and how loud this channel's speech is in
+        /// it (the 90th percentile of its speech frames): what a segment is held against.
+        var levels: [Float] = []
+        var speech: Float?
+
+        /// The loudest frame from `start` to `end`, half a second either side: Whisper's
+        /// times are that loose.
+        func peak(_ start: Double, _ end: Double) -> Float {
+            let first = max(0, Int((start - 0.5) / Levels.frame))
+            let last = min(levels.count, Int((end + 0.5) / Levels.frame) + 1)
+            return first < last ? levels[first..<last].max() ?? -200 : -200
+        }
+
+        /// The seconds from `start` to `end` as loud as this channel's speech.
+        func spoken(_ start: Double, _ end: Double) -> Double {
+            guard let speech else { return 0 }
+            let first = max(0, Int(start / Levels.frame))
+            let last = min(levels.count, Int(end / Levels.frame) + 1)
+            guard first < last else { return 0 }
+            return Double(levels[first..<last].filter { $0 > speech - Transcriber.fainter }.count) * Levels.frame
+        }
     }
+
+    /// A segment whose loudest moment is this many dB below the channel's speech is not
+    /// speech: it is Whisper writing words ("Thank you.") over a breath, a key or the room.
+    static let fainter: Float = 18
 
     /// Each channel's stretches of speech and its gain. Whisper invents text for silence,
     /// and in a call each side is silent about half of the time, so only these stretches
@@ -284,11 +353,18 @@ actor Transcriber {
             let found = regions(voice[channel], duration: duration, excluding: mask)
             // the gain comes from the frames that are speech, not from the whole track
             var speech: [Float] = []
+            var voiced: [Float] = [] // the voice band of the frames above the floor
+            let limit = threshold(voice[channel])
             for region in found {
                 let frames = Int(region.start / frame)..<min(whole[channel].count, Int(region.end / frame))
-                speech += frames.filter { !($0 < mask.count && mask[$0]) }.map { whole[channel][$0] }
+                for index in frames where !(index < mask.count && mask[index]) {
+                    speech.append(whole[channel][index])
+                    if index < voice[channel].count, voice[channel][index] > limit { voiced.append(voice[channel][index]) }
+                }
             }
-            return Channel(regions: found, gain: Levels.gain(speech), echo: mask)
+            voiced.sort()
+            return Channel(regions: found, gain: Levels.gain(speech), echo: mask, levels: voice[channel],
+                           speech: voiced.count >= 20 ? voiced[voiced.count * 90 / 100] : nil)
         })
     }
 
@@ -323,13 +399,18 @@ actor Transcriber {
         return frames
     }
 
-    /// Frames whose voice band is 9 dB above the channel's own floor, joined over short
-    /// pauses and padded.
-    static func regions(_ levels: [Float], duration: Double, excluding echo: [Bool] = []) -> [(start: Double, end: Double)] {
-        guard !levels.isEmpty else { return [] }
+    /// 9 dB above the channel's own floor (its quietest tenth) in the voice band.
+    static func threshold(_ levels: [Float]) -> Float {
+        guard !levels.isEmpty else { return -72 }
         let sorted = levels.sorted()
         let floor = min(max(sorted[sorted.count / 10], -100), -45)
-        let threshold = max(floor + 9, -72)
+        return max(floor + 9, -72)
+    }
+
+    /// Frames whose voice band is above the threshold, joined over short pauses and padded.
+    static func regions(_ levels: [Float], duration: Double, excluding echo: [Bool] = []) -> [(start: Double, end: Double)] {
+        guard !levels.isEmpty else { return [] }
+        let threshold = threshold(levels)
 
         var runs: [(first: Int, end: Int)] = []
         var first: Int?
@@ -447,6 +528,9 @@ actor Transcriber {
             lines = ["# \(meta.app.map { "Call in \($0.name)" } ?? "Recording"), \(when)", ""]
         }
         if let project = meta.project { lines.append("- Project: \(project)") }
+        if let participants = meta.participants, !participants.isEmpty {
+            lines.append("- With: \(participants.joined(separator: ", "))\(meta.meeting.map { " (\($0))" } ?? "")")
+        }
         lines += [
             "- Duration: \(clock(meta.duration ?? transcript.duration))",
             "- Language: \(transcript.language)",
@@ -459,18 +543,30 @@ actor Transcriber {
             lines += ["## Summary", "", summary, "", "## Transcript", ""]
         }
         if transcript.segments.isEmpty { lines.append("No speech was found in this recording.") }
-        for turn in turns(transcript.segments) {
-            lines.append("**[\(clock(turn.start))] \(turn.speaker == "me" ? "Me" : "Others"):** \(turn.text)")
+        // a shared screen's picture where it was shown, before the words said over it
+        var shots = (transcript.shots ?? []).sorted { $0.at < $1.at }[...]
+        func picture(_ shot: TranscriptShot) {
+            lines.append("![Screen\(shot.presenter.map { " shared by \($0)" } ?? ""), \(clock(shot.at))](\(shot.file))")
             lines.append("")
         }
+        for turn in turns(transcript.segments) {
+            while let shot = shots.first, shot.at <= turn.start {
+                picture(shot)
+                shots.removeFirst()
+            }
+            lines.append("**[\(clock(turn.start))] \(turn.label):** \(turn.text)")
+            lines.append("")
+        }
+        shots.forEach(picture)
         return lines.joined(separator: "\n")
     }
 
-    /// Segments joined into turns: one side's segments that follow each other closely.
+    /// Segments joined into turns: one speaker's segments that follow each other closely.
     static func turns(_ segments: [TranscriptSegment]) -> [TranscriptSegment] {
         var turns: [TranscriptSegment] = []
         for segment in segments {
-            if let current = turns.last, current.speaker == segment.speaker, segment.start - current.end < 2, current.text.count < 700 {
+            if let current = turns.last, current.speaker == segment.speaker, current.name == segment.name,
+               segment.start - current.end < 2, current.text.count < 700 {
                 turns[turns.count - 1].text += " " + segment.text
                 turns[turns.count - 1].end = segment.end
             } else {

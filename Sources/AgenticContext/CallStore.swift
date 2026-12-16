@@ -57,6 +57,15 @@ struct CallMeta: Codable {
     var summaryModel: String?
     var summaryError: String?
 
+    /// When the recording's first sample was taken, in seconds since 1970, to the
+    /// millisecond (`started` is whole seconds in meta.json): what the transcript's times
+    /// count from. Older calls have none.
+    var clock: Double?
+    /// The call as the meeting app saw it (the browser extension, Browser/): its name
+    /// ("Google Meet") and the others in it, the most heard first.
+    var meeting: String?
+    var participants: [String]?
+
     /// The same call whatever its folder is called now: the second it started.
     var key: Int { Int(started.timeIntervalSince1970) }
 }
@@ -67,6 +76,7 @@ struct CallMeta: Codable {
 ///   audio.m4a        left channel: the microphone, right channel: the system's audio
 ///   transcript.md    the conversation, for reading
 ///   transcript.json  the same as segments with times
+///   shots/           the screen someone shared, at the times the transcript names
 ///   mic.caf, system.caf   the tracks while recording, removed once audio.m4a is written
 enum CallStore {
     static let audio = "audio.m4a"

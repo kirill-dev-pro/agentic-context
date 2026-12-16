@@ -89,6 +89,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         try? FileManager.default.createDirectory(at: Paths.calls, withIntermediateDirectories: true)
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
         log("app: Agentic Context \(version), data in \(Paths.home.path)")
+        BrowserBridge.register()
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let menu = NSMenu()
@@ -494,6 +495,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             entry.subtitle = Self.subtitle(call.meta)
             entry.representedObject = call.directory
             entry.toolTip = call.meta.summary
+            entry.view = CallRow(title: entry.title, subtitle: entry.subtitle, toolTip: call.meta.summary) {
+                NSWorkspace.shared.open(call.directory)
+            }
             menu.addItem(entry)
         }
         menu.addItem(item("Open Calls Folder", #selector(openFolder)))
@@ -693,14 +697,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// The transcript when there is one, else the call's folder. With Option: the folder.
+    /// The transcript when there is one, else the call's folder. With Option, or from the
+    /// row's folder button: the folder.
     @objc private func openCall(_ sender: NSMenuItem) {
         guard let directory = sender.representedObject as? URL else { return }
         let transcript = directory.appendingPathComponent(CallStore.transcriptText)
         if FileManager.default.fileExists(atPath: transcript.path), !NSEvent.modifierFlags.contains(.option) {
             NSWorkspace.shared.open(transcript)
         } else {
-            NSWorkspace.shared.activateFileViewerSelecting([directory])
+            NSWorkspace.shared.open(directory)
         }
     }
 

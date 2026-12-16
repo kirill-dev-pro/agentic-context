@@ -54,9 +54,10 @@ System Settings > Notifications > Agentic Context makes them banners.
 
 The menu: the state (waiting, recording with a clock, transcribing, summarizing),
 Start/Stop Recording by hand, the calls waiting for a project (each with its choices), the
-recent calls with their titles (a click opens the transcript, with Option the folder; the
-summary is the tooltip), the Calls and Projects folders, Record Calls Automatically,
-Ignored Apps, Launch at Login.
+recent calls with their titles (a click opens the transcript; the folder button at the
+end of the row, or a click with Option, opens the call's folder; the summary is the
+tooltip), the Calls and Projects folders, Record Calls Automatically, Ignored Apps, Launch
+at Login.
 
 ## Where things are
 
@@ -67,10 +68,12 @@ Ignored Apps, Launch at Login.
 | `Calls/<date time app>/` | a call not filed in a project; once the model has read it, `<date time title>` |
 | `Projects/<project>/<date time title>/` | a call filed in a project: the same files |
 | `Projects/<project>/about.md` | optional: what the project is, in your words; the model reads it when it files a call |
-| `…/meta.json` | the app, the times, the state (`recording`, `recorded`, `transcribing`, `transcribed`, `failed`), each track's peak level; then the model's `title`, `summary`, `tags`, `filing` (below), `project`, `suggestions`, `newProject`, `confidence` |
+| `…/meta.json` | the app, the times (`clock`: the first sample, to the millisecond), the state (`recording`, `recorded`, `transcribing`, `transcribed`, `failed`), each track's peak level; `meeting` and `participants` when the browser extension saw the call; then the model's `title`, `summary`, `tags`, `filing` (below), `project`, `suggestions`, `newProject`, `confidence` |
 | `Calls/…/audio.m4a` | AAC, stereo: left is the microphone, right is the system's audio |
 | `Calls/…/transcript.md` | the conversation in turns, for reading |
-| `Calls/…/transcript.json` | the same as segments: `speaker` (`me` or `others`), `start`, `end`, `text` |
+| `Calls/…/transcript.json` | the same as segments: `speaker` (`me` or `others`), `name` (who of the others, when known), `start`, `end`, `text`; `shots` (`at`, `file`, `presenter`) |
+| `Calls/…/shots/` | a shared screen, one picture each time it changed, named by when in the call (`12-03.jpg`); transcript.md shows them where they were shown |
+| `Browser/<date time> <service> <code>/` | what the browser extension saw in a call in Meet, Telemost or Teams: `events.jsonl`, `shots/*.jpg` (below) |
 | `settings.json` | see below |
 | `app.log` | every decision: who took the microphone, what was recorded or thrown away and why |
 
@@ -120,6 +123,84 @@ on what they are sent) and `require_parameters` (only providers that take the sc
 none does, the answer is asked for as plain JSON). The key is read from the Keychain, or
 from `OPENROUTER_API_KEY` (for the command line).
 
+### Meet, Telemost and Teams in the browser: who speaks, and the shared screen (trial)
+
+`Extension/` is a browser extension for Chrome and the browsers built on it (Ardia, Arc,
+Brave, Edge). In a call in Google Meet, Yandex Telemost or Microsoft Teams on the web it
+finds who is in the call, who speaks when, and takes a screenshot of a shared screen
+whenever the picture changes. Once the call is transcribed, `BrowserContext` names the
+others' segments and puts the screenshots into the call (below).
+
+It does not read the services' pages, whose class names change with every release. It
+reads what the service itself receives. `core.js` does what every service shares: it finds
+the peer connections, their data channels, sockets and video tracks, hears who speaks by
+audio stream (the RTP CSRC each packet names), times the turns, grabs a shared screen's
+video every two seconds (at its full size), checks itself and reports. A script per
+service (`meet.js`, `telemost.js`, `teams.js`) knows its messages:
+
+- **Google Meet**: participants in its `SyncMeetingSpaceCollections` answer and its
+  `collections` data channel (protobuf, read by field number; gzipped inside a wrapper),
+  which also say whose voice is which audio stream. A participant's status is 2 in the
+  green room and 1 in the call. Meet decodes its audio itself, in a worker and an
+  AudioWorklet (NetEq in WebAssembly), and the worklet tells the page ten times a second
+  which sources each of its three slots plays, with their level: the extension listens. A
+  call of two often goes peer to peer, past the server: then there is no CSRC, and the
+  voice is the packets' own source (`getSynchronizationSources()`), the one other person.
+  A shared screen is a participant whose parent is the presenter.
+- **Yandex Telemost**: the call runs in a frame of its own (`/private-join/<id>`) that
+  talks to its media server over a WebSocket in JSON: this device's `hello` (its id and
+  name), `updateDescription` / `upsertDescription` / `removeDescription` (the others), and
+  `slotsConfig`, the tiles, each naming its participant with `vad`, the server's voice
+  activity, and a shared screen's tile (`participantScreenSharingByMid`) with the receiver
+  whose video it is. The server's flag starts about 0.2-3 s late and stays on through
+  pauses, so the voice is timed by its audio stream, as in Meet; Telemost does not say
+  whose stream is whose, so the extension learns it: a stream heard while only one
+  participant is flagged, for two seconds, is theirs (an `output` event with `via:
+  learned` names it, and so the stream's earlier turns too).
+- **Microsoft Teams** (after attendee-labs/attendee): the participants come over Teams'
+  notification socket in `rosterUpdate` messages (base64 of gzipped JSON; zlib before),
+  each a person with an endpoint per device and its streams; an audio stream's `sourceId`
+  is the CSRC its voice arrives with, which WebRTC's `getContributingSources()` gives (Teams
+  decodes its audio the usual way). Teams' own call object, when it is there, is read too:
+  who this user is (`callerMri`), the meeting's code, and `participant.hasAudioSource()`
+  for a voice the roster did not name. A shared screen is an endpoint sending
+  `applicationsharing-video`; its video track is the stream Teams names
+  `applicationsharingVideo-<n>` (the cameras are `mainVideo-<n>`).
+
+Every hook calls through to the original and changes nothing the service gets. The
+extension tests its readers on messages in each service's shape when a page opens, and
+checks each source during the call; the toolbar badge and the popup say what works (●
+names work, ◐ some, ! falls back to Others). A turn is timed by its audio packets' own
+times, and the extension's clock ticks in a worker, so a call in a background tab (whose
+timers the browser slows to once a second) is timed the same.
+
+Tried on 2026-12-16 in all three, with a second tab as the other participant (the same
+account joined again; its voice a `say` recording, its screen a canvas of slides): in Meet
+and Teams every turn was found with its name, 0.1-0.35 s off the voice, the pauses between
+sentences inside one turn; in Telemost too, once the stream was learned (during the first
+seconds of a person's speech, their turns are the server's flag: named, but a second or
+more off); one screenshot per slide, 0.1-3 s after it changed; the share's end and the
+call's end recorded. Not tried yet: another person (another name), several people talking
+at once, a long call.
+
+To install: Settings > Extensions > Load Unpacked, the `Extension` folder. In Ardia it can
+be done from the shell too (and so can an update, which needs the uninstall first: Ardia's
+own `extensions.reload` leaves it switched off):
+
+```sh
+ardia browse cdp Extensions.uninstall --target browser --params '{"id": "omkmombmgjcackpgngibbgpgbghjckim"}'
+ardia browse cdp Extensions.loadUnpacked --target browser --params '{"path": "'"$PWD/Extension"'"}'
+```
+
+The app, started once, registers itself as the extension's native messaging host (in each
+browser's `NativeMessagingHosts`); the extension's id is fixed by the key in its manifest.
+Each call gets a folder in `Browser/`:
+
+| | |
+| --- | --- |
+| `events.jsonl` | one event a line, `t` in ms since 1970: `person` (`present: false` when they left), `output` (a participant's audio or video stream; `via: learned` or `resolved` when found during the call), `speech` (`person`, `name`, `stream`, `start`, `end`, `via`: `worklet`, `receiver` or `frames` by stream, `slots` by the service's flag), `share-start`, `shot`, `share-end`, `audio` (per stream and second: frames, bytes, level, to tune what counts as speech), `status` (the checks), `end` and `flush` (the call ended; a page that went away without saying so gets them from the extension's background, or none when the extension itself was reloaded), `sample` (messages not understood yet) |
+| `shots/*.jpg` | the shared screen, named by the time it was taken |
+
 ## How a call becomes a transcript
 
 1. `CallDetector` listens to Core Audio's process objects (`kAudioProcessPropertyIsRunningInput`)
@@ -144,11 +225,17 @@ from `OPENROUTER_API_KEY` (for the command line).
      other side from the speakers, often louder than the person at the Mac. What the Mac
      played is known exactly (the other channel): while it plays, the microphone's level
      follows it at a steady distance, and a microphone frame counts as speech only when it
-     rises above that. With headphones the microphone does not follow the system at all
-     and nothing is left out.
-   Segments Whisper itself doubts (mean log probability under -1), descriptions of sounds
-   ("ТЕЛЕФОННЫЙ ЗВОНОК", "[music]"), lone letters and the credits it invents for silence
-   are dropped.
+     rises above that, and a microphone segment whose words are mostly the ones the others
+     said at that moment is dropped. With headphones the microphone does not follow the
+     system at all and nothing is left out: the same words on both sides are then a
+     conversation ("…the URL" and "Yes, the URL.").
+   Whisper writes words over sounds that are not speech ("Thank you." over a breath or a
+   key): a segment whose loudest moment is 18 dB or more below its channel's speech is
+   dropped. So are descriptions of sounds ("ТЕЛЕФОННЫЙ ЗВОНОК", "[music]"), lone letters,
+   the credits it invents for silence, and segments of a piece Whisper itself doubts (mean
+   log probability under -1) unless they hold a second of speech: the doubt is the whole
+   piece's, and one mumbled word would take 28 seconds of plain speech with it. A piece of
+   plain speech Whisper gives no words for is read once more.
 6. `Summarizer` gives the transcript, the projects (names, `about.md`, the titles of their
    recent calls) and the call's app and time to the language model, which answers with a
    title, a summary, tags, a project with how sure it is (0 to 1), other projects it could
@@ -156,6 +243,19 @@ from `OPENROUTER_API_KEY` (for the command line).
    or more the call's folder moves there, else the app asks (`Notifier`). The folder is
    renamed to the date and the title, and transcript.md gets the title, the project and
    the summary at the top.
+
+Between 5 and 6, when the browser extension saw the call (a session in `Browser/` that
+overlaps the recording), `BrowserContext` reads it: an "others" segment takes the name of
+the person whose turns cover most of it (a quarter of it at least, or three quarters of
+a second of a longer one, since Whisper gives a short "Here we go." four seconds; and most
+of what any turn covers; a turn timed only by the service's voice flag counts less), the screenshots
+are copied into the call's `shots/` at their times, and meta.json gets `meeting` and
+`participants` (the most heard first), which the language model reads too. The turns are
+put on the recording's clock (`clock` in meta.json; older calls have whole seconds, so a
+constant shift of up to 1.5 s that lines them up best with the voices is looked for). Two
+sessions at once (the call open in two tabs) give the one that fits the voices best. When
+the others spoke for a quarter of a minute or more and the turns cover less than 30% of
+it, the clock or the extension went wrong, and the transcript keeps "Others".
 
 ## Checking it without a call
 
@@ -168,6 +268,7 @@ everything the app keeps, so tests never touch the real calls; pass it with `ope
 | `--transcribe DIR` | transcribe a call's folder again (`audio.m4a`, or the two `.caf` tracks); `AGENTIC_CONTEXT_DEBUG=1` logs every segment with Whisper's scores |
 | `--summarize DIR…` | have the model read transcribed calls (again, or older ones): it prints each call's folder and meta.json; a call it is sure of is filed, the others wait in the running app's menu |
 | `--file DIR [NAME]` | file a call into project NAME (made if there is none); without NAME, out of the projects |
+| `--context DIR…` | read the browser extension's sessions (`Browser/`) into transcribed calls again: names, screenshots, participants; transcript.md is written anew |
 | `--openrouter-key` | read the OpenRouter API key from stdin into the Keychain (`… --openrouter-key < key.txt`) |
 | `--self-test N` | record N seconds by hand, transcribe, quit |
 | `--hold-mic N` | read the microphone for N seconds: a second copy of the app standing in for a calling app |
@@ -194,7 +295,9 @@ tail -f /tmp/ctx-test/app.log
   all of this.
 - **Calling yourself** from another tab or device on the same desk gives one side only:
   both channels carry the same voice, and the microphone's copy is the echo.
-- **"Others" is one voice.** Who exactly spoke among the others is not known.
+- **"Others" is one voice** outside the browser. In Meet, Telemost and Teams in a
+  browser with the extension the transcript names who spoke; in a calling app (Telegram,
+  Slack, Zoom) and where the extension heard nobody, "Others" is everyone else on the call.
 - **Everything playing is recorded,** not only the call: music or a video during a call
   ends up in the system track.
 - **Browsers.** A site that takes the microphone for something other than a call (voice
@@ -204,8 +307,9 @@ tail -f /tmp/ctx-test/app.log
   filed by its name, its `about.md` and its calls' titles: a project with nothing in it yet
   is filed by its name alone. Notifications say what was filed where, with a way to move it.
 - **The transcript leaves the Mac** for the summary: OpenRouter, then the model's
-  provider. `summarize: false` keeps everything on the Mac (no titles, summaries or
-  projects then).
+  provider; with the browser extension, the participants' names in it too (the
+  screenshots stay on the Mac). `summarize: false` keeps everything on the Mac (no titles,
+  summaries or projects then).
 - **The last six seconds** of an automatic recording are the wait for the microphone to
   stay free.
 - **FaceTime and iPhone calls** go through a system service; their detection is written

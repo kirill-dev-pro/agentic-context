@@ -120,8 +120,9 @@ actor Summarizer {
 
     static let instructions = """
         You read the transcript of a call recorded on the user's Mac, and you title it, \
-        summarize it and file it into one of the user's projects. "Me" is the user; "Others" \
-        is everyone else on the call, as one voice. The transcript is made by speech \
+        summarize it and file it into one of the user's projects. "Me" is the user. The \
+        others on the call are named when the meeting app said who spoke; "Others" is \
+        someone else on it whose name is not known. The transcript is made by speech \
         recognition: names and some words come out wrong, so read them for what was meant. \
         Answer with one JSON object and nothing else.
         """
@@ -144,10 +145,14 @@ actor Summarizer {
         let date = DateFormatter()
         date.locale = Locale(identifier: "en_GB")
         date.dateFormat = "EEEE d MMMM yyyy, HH:mm"
-        lines += ["", "The call: \(meta.app.map { "in \($0.name), " } ?? "")\(date.string(from: meta.started)), \(clock(meta.duration ?? transcript.duration)) long.", "", "Transcript:"]
+        lines += ["", "The call: \(meta.app.map { "in \($0.name), " } ?? "")\(date.string(from: meta.started)), \(clock(meta.duration ?? transcript.duration)) long."]
+        if let participants = meta.participants, !participants.isEmpty {
+            lines.append("With: \(participants.joined(separator: ", "))\(meta.meeting.map { " (as \($0) named them)" } ?? "").")
+        }
+        lines += ["", "Transcript:"]
 
         var text = Transcriber.turns(transcript.segments)
-            .map { "[\(clock($0.start))] \($0.speaker == "me" ? "Me" : "Others"): \($0.text)" }
+            .map { "[\(clock($0.start))] \($0.label): \($0.text)" }
             .joined(separator: "\n")
         if text.count > longestTranscript {
             log("summarizer: \(meta.id): the transcript is long (\(text.count) characters); the model reads its beginning and end")
