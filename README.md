@@ -36,6 +36,20 @@ agents later.
 - **Stays out of the way.** No timers while idle (0% CPU); the speech model is loaded for
   a transcription and freed after it.
 
+## Download
+
+[Agentic-Context-macOS.dmg](https://github.com/kirill-dev-pro/agentic-context/releases/latest/download/Agentic-Context-macOS.dmg)
+in the latest release is the app for macOS 15 or later on Apple Silicon, signed with a
+Developer ID and notarized: open it, drag Agentic Context into Applications and start it.
+Next to it, `Agentic-Context-Extension.zip` holds the browser extension (below), a folder
+to load unpacked.
+
+`./release.sh` makes both, in `build/release/`, signed with the first Developer ID
+Application certificate in the keychain; with `NOTARY_PROFILE=<profile>` (made once with
+`xcrun notarytool store-credentials`) it also notarizes the app and the disk image and
+staples them. The file names carry no version, so `releases/latest/download/<name>` always
+points at the newest.
+
 ## Build and run
 
 Needs macOS 15 or later on Apple Silicon and Xcode's command line tools. The speech model
@@ -216,7 +230,8 @@ more off); one screenshot per slide, 0.1-3 s after it changed; the share's end a
 call's end recorded. Not tried yet: another person (another name), several people talking
 at once, a long call.
 
-To install: Settings > Extensions > Load Unpacked, the `Extension` folder. In Ardia it can
+To install: Settings > Extensions > Load Unpacked, the `Extension` folder (or the folder in
+a release's `Agentic-Context-Extension.zip`). In Ardia it can
 be done from the shell too (and so can an update, which needs the uninstall first: Ardia's
 own `extensions.reload` leaves it switched off):
 
