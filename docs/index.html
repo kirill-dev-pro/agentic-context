@@ -83,6 +83,11 @@ code, kbd, pre, .mono { font-family: var(--mono); font-variation-settings: norma
 .top .wrap { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; height: 72px; }
 .mark { display: inline-flex; align-items: center; gap: 10px; font-weight: 700; font-variation-settings: 'ROND' 100; letter-spacing: -0.01em; text-decoration: none; }
 .mark i { width: 12px; height: 12px; border-radius: 50%; background: #ff3b30; box-shadow: 0 0 0 4px rgb(255 59 48 / 0.16); }
+/* owner / name, as GitHub writes a repository: the owner is a link to kcrz.dev */
+.mark a { text-decoration: none; white-space: nowrap; }
+.mark .owner { font-weight: 500; color: var(--ink-soft); }
+.mark .owner:hover { color: var(--ink); text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 4px; }
+.mark .slash { margin-inline: -4px; font-weight: 400; color: var(--mute); }
 .nav { display: flex; gap: 2px; padding: 5px; border-radius: 999px; background: rgb(255 255 255 / 0.5); backdrop-filter: blur(12px); }
 .nav a { padding: 7px 14px; border-radius: 999px; font-size: 14px; font-weight: 500; text-decoration: none; transition: background 0.3s var(--ease); }
 .nav a:hover { background: rgb(255 255 255 / 0.8); }
@@ -208,18 +213,9 @@ h2 .dim { color: var(--mute); }
 .services { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 30px; }
 .services span { padding: 8px 15px; border-radius: 999px; background: var(--wash); font-size: 14px; font-weight: 500; font-variation-settings: 'ROND' 100; }
 .note { max-width: 32rem; margin-top: 26px; font-size: 15px; color: var(--mute); }
-.doc { padding: clamp(22px, 3vw, 40px); font-size: 15px; line-height: 1.6; }
-.doc .path { display: block; margin: -4px 0 20px; font-size: 12px; color: var(--mute); }
-.doc h4 { margin: 0 0 10px; font-size: 25px; font-weight: 700; font-variation-settings: 'ROND' 0; letter-spacing: -0.02em; line-height: 1.2; }
-.doc ul { margin: 0 0 20px; padding-left: 18px; color: var(--ink-soft); font-size: 14px; }
-.doc .sum { margin: 0 0 20px; color: var(--ink-soft); font-size: 14px; }
-.doc .h { margin: 0 0 8px; font-size: 13px; font-weight: 700; color: var(--mute); }
-.doc p { margin: 0 0 12px; }
-.doc b { font-weight: 600; }
-.doc .ts { font-family: var(--mono); font-weight: 400; font-size: 13px; color: var(--mute); }
-.shot { margin: 4px 0 16px; }
+.shot { margin: 4px 0 14px; }
 .shot .screen {
-  aspect-ratio: 16 / 9; border-radius: 10px; overflow: hidden; background: #e8f0ea; color: #1b2a22;
+  aspect-ratio: 16 / 9; border-radius: 8px; overflow: hidden; background: #e8f0ea; color: #1b2a22; font-family: var(--font);
   display: grid; grid-template-columns: 1fr 1.1fr; gap: 6%; padding: 6% 7%; align-items: center;
   box-shadow: 0 0 0 1px rgb(0 0 0 / 0.05);
 }
@@ -229,21 +225,16 @@ h2 .dim { color: var(--mute); }
 .screen .form i { display: block; height: 10px; border-radius: 4px; background: #e6e9e4; }
 .screen .form i.x { background: none; border: 1.5px dashed #d6452b; height: 12px; }
 .screen .form i.go { width: 46%; height: 14px; background: #2f5f27; border-radius: 99px; margin-top: 4px; }
-.shot figcaption { margin-top: 8px; font-size: 12px; color: var(--mute); }
+.shot figcaption { margin-top: 6px; font-size: 12px; color: #8e8e93; }
 
 /* files, by the window */
 .window { border-radius: 22px; overflow: hidden; box-shadow: 0 30px 80px -30px rgb(60 50 30 / 0.45); }
 .window img { display: block; width: 100%; height: auto; }
-/* the call's folder in the Finder (behind, not the active window) and its transcript.md
-   open in front, in a notes app: both as macOS draws them, light */
-.screens {
-  display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); margin: clamp(56px, 7vw, 88px) 0 0;
-  color: #1d1d1f; font: 13px/1.35 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; font-variation-settings: normal;
-  user-select: none; cursor: default;
-}
-.screens svg { display: block; flex: none; }
+/* windows as macOS draws them, light: the Finder, and a notes app with a transcript.md */
+.mac { color: #1d1d1f; font: 13px/1.35 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; font-variation-settings: normal; }
+.mac svg { display: block; flex: none; }
 .win {
-  grid-row: 1; min-width: 0; border-radius: 12px; overflow: hidden; background: #fff;
+  min-width: 0; border-radius: 12px; overflow: hidden; background: #fff;
   box-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.16), 0 24px 60px -12px rgb(30 40 50 / 0.3), 0 4px 14px rgb(30 40 50 / 0.07);
 }
 .lights { display: flex; gap: 8px; }
@@ -251,7 +242,7 @@ h2 .dim { color: var(--mute); }
 .lights i:nth-child(2) { background: #febc2e; }
 .lights i:nth-child(3) { background: #28c840; }
 .lights.off i { background: #d6d6da; }
-.finder { grid-column: 1 / 10; align-self: start; display: grid; grid-template-columns: 172px minmax(0, 1fr); }
+.finder { display: grid; grid-template-columns: 172px minmax(0, 1fr); user-select: none; cursor: default; }
 .side { padding: 18px 10px; background: #f2f2f4; border-right: 1px solid #e3e3e6; }
 .side .lights { margin: 0 0 24px 8px; }
 .side h5 { margin: 14px 0 4px 10px; font-size: 11px; font-weight: 600; color: rgb(0 0 0 / 0.36); }
@@ -281,13 +272,10 @@ h2 .dim { color: var(--mute); }
 .row.leaf .tw { visibility: hidden; }
 .row .ic { width: 18px; height: 16px; margin-right: 3px; }
 .row .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.pad { grid-column: 8 / 13; align-self: start; z-index: 1; margin-top: clamp(84px, 10vw, 140px); box-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.18), 0 34px 80px -14px rgb(30 40 50 / 0.42), 0 6px 18px rgb(30 40 50 / 0.1); }
-.pad .tbar { position: relative; display: flex; align-items: center; height: 44px; padding: 0 14px; border-bottom: 1px solid #ececee; background: #fafafa; }
+.pad { box-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.18), 0 34px 80px -14px rgb(30 40 50 / 0.42), 0 6px 18px rgb(30 40 50 / 0.1); }
+.pad .tbar { position: relative; display: flex; align-items: center; height: 44px; padding: 0 14px; border-bottom: 1px solid #ececee; background: #fafafa; user-select: none; }
 .pad .tbar span { position: absolute; inset: 0; display: grid; place-items: center; font-weight: 600; color: #3a3a3c; pointer-events: none; }
-.md {
-  height: 440px; padding: 22px 28px 0; overflow: hidden; font-size: 13.5px; line-height: 1.6;
-  -webkit-mask-image: linear-gradient(#000 76%, transparent); mask-image: linear-gradient(#000 76%, transparent);
-}
+.md { padding: 22px 28px 26px; font-size: 13.5px; line-height: 1.6; }
 .md p, .md ul { margin: 0 0 10px; }
 .md .h1 { margin-bottom: 12px; font-size: 23px; font-weight: 700; line-height: 1.2; letter-spacing: -0.01em; }
 .md .h2 { margin: 16px 0 6px; font-size: 16px; font-weight: 700; }
@@ -295,8 +283,20 @@ h2 .dim { color: var(--mute); }
 .md ul { padding: 0; list-style: none; color: #3a3a3c; }
 .md b { font-weight: 600; }
 .md .ln { color: #0a64d8; }
+.md > :first-child { margin-top: 0; }
+
+/* files: the call's folder in the Finder (behind, not the active window) and its
+   transcript.md open in front, from the top */
+.screens { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); margin: clamp(56px, 7vw, 88px) 0 0; }
+.screens .win { grid-row: 1; }
+.screens .finder { grid-column: 1 / 10; align-self: start; }
+.screens .pad { grid-column: 8 / 13; align-self: start; z-index: 1; margin-top: clamp(84px, 10vw, 140px); }
+.screens .md {
+  height: 440px; padding-bottom: 0; overflow: hidden;
+  -webkit-mask-image: linear-gradient(#000 76%, transparent); mask-image: linear-gradient(#000 76%, transparent);
+}
 @supports (animation-timeline: view()) {
-  .pad { animation: fade linear both; animation-timeline: view(); animation-range: entry 15% entry 65%; }
+  .screens .pad { animation: fade linear both; animation-timeline: view(); animation-range: entry 15% entry 65%; }
 }
 .agent { margin-top: clamp(40px, 5vw, 64px); display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); gap: clamp(24px, 4vw, 64px); align-items: center; }
 .agent p { margin: 0; color: var(--ink-soft); max-width: 30rem; }
@@ -409,8 +409,8 @@ main > section { position: relative; isolation: isolate; overflow-x: clip; }
   .nav { display: none; }
   .split, .agent, .steps, .facts, .ways, .then { grid-template-columns: minmax(0, 1fr); }
   /* the notes window under the Finder, still over its last rows */
-  .finder { grid-column: 1 / -1; }
-  .pad { grid-column: 2 / -1; grid-row: 2; margin-top: -64px; }
+  .screens .finder { grid-column: 1 / -1; }
+  .screens .pad { grid-column: 2 / -1; grid-row: 2; margin-top: -64px; }
   .row { grid-template-columns: minmax(0, 1fr) 132px 62px; }
   .row .kd { display: none; }
   .desktop { background-size: auto 130%; background-position: 74% 0; }
@@ -431,8 +431,9 @@ main > section { position: relative; isolation: isolate; overflow-x: clip; }
   .row { grid-template-columns: minmax(0, 1fr) 70px; margin-inline: 4px; padding-inline: 8px; }
   .row.th { padding-inline: 12px; }
   .row .n { padding-left: calc(var(--d, 0) * 13px); }
-  .pad { grid-column: 1 / -1; margin-inline: 18px 0; }
-  .md { height: 380px; padding: 18px 20px 0; font-size: 13px; }
+  .screens .pad { grid-column: 1 / -1; margin-inline: 18px 0; }
+  .md { padding: 18px 20px 22px; font-size: 13px; }
+  .screens .md { height: 380px; padding-bottom: 0; }
   .term { font-size: 12.5px; padding: 18px; }
   .evening { padding-top: 120px; }
   .evening .end { justify-items: start; }
@@ -451,7 +452,7 @@ main > section { position: relative; isolation: isolate; overflow-x: clip; }
 
 <header class="top">
   <div class="wrap">
-    <a class="mark" href="#"><i></i>Agentic Context</a>
+    <div class="mark"><i></i><a class="owner" href="https://kcrz.dev">kcrz</a><span class="slash" aria-hidden="true">/</span><a href="#">Agentic Context</a></div>
     <nav class="nav" aria-label="Sections">
       <a href="#how">How it works</a>
       <a href="#files">Files</a>
@@ -571,28 +572,22 @@ main > section { position: relative; isolation: isolate; overflow-x: clip; }
         <div class="services"><span>Google Meet</span><span>Microsoft Teams</span><span>Yandex Telemost</span></div>
         <p class="note">Elsewhere, in Zoom, Telegram or Slack, everyone on the other side is “Others”. The extension is a trial: tried on test calls, not yet on big ones.</p>
       </div>
-      <article class="doc sheet reveal" aria-label="An example transcript">
-        <span class="path mono">atlas/2026-12-16 09-30 Atlas onboarding review/transcript.md</span>
-        <h4>Atlas onboarding review</h4>
-        <ul>
-          <li>When: 16 December 2026, 09:30, Google Chrome</li>
-          <li>Project: atlas</li>
-          <li>With: Anna Weber, Tom Okafor</li>
-          <li>Duration: 41:12</li>
-        </ul>
-        <p class="h">Summary</p>
-        <p class="sum">Anna walked through the new onboarding flow. The team agreed to drop the company-size field from step two and ask for billing details later, in settings. Tom will ship the change behind a flag on Friday.</p>
-        <p class="h">Transcript</p>
-        <p><b><span class="ts">[02:14]</span> Anna Weber:</b> Let me share my screen. This is step two, where people create their workspace.</p>
-        <figure class="shot">
-          <div class="screen" aria-hidden="true">
-            <div class="slide-t">Create your workspace<small>Step 2 of 4</small></div>
-            <div class="form"><i></i><i class="x"></i><i></i><i class="go"></i></div>
-          </div>
-          <figcaption>Screen shared by Anna Weber, 02:16 · shots/02-16.jpg</figcaption>
-        </figure>
-        <p><b><span class="ts">[02:31]</span> Me:</b> Do we need the second field? Nobody fills it in.</p>
-        <p><b><span class="ts">[02:38]</span> Tom Okafor:</b> Only for invoices. It can move to settings.</p>
+      <article class="win pad mac reveal" aria-label="An example transcript.md, at its transcript">
+        <div class="tbar" aria-hidden="true"><div class="lights"><i></i><i></i><i></i></div><span>transcript.md</span></div>
+        <div class="md">
+          <p class="h2"><span class="mk">##</span> Transcript</p>
+          <p><b><span class="mk">**</span>[02:14] Anna Weber:<span class="mk">**</span></b> Let me share my screen. This is step two, where people create their workspace.</p>
+          <figure class="shot">
+            <div class="screen" aria-hidden="true">
+              <div class="slide-t">Create your workspace<small>Step 2 of 4</small></div>
+              <div class="form"><i></i><i class="x"></i><i></i><i class="go"></i></div>
+            </div>
+            <figcaption>Screen shared by Anna Weber, 02:16 · <span class="ln">shots/02-16.jpg</span></figcaption>
+          </figure>
+          <p><b><span class="mk">**</span>[02:31] Me:<span class="mk">**</span></b> Do we need the second field? Nobody fills it in.</p>
+          <p><b><span class="mk">**</span>[02:38] Tom Okafor:<span class="mk">**</span></b> Only for invoices. It can move to settings.</p>
+          <p><b><span class="mk">**</span>[02:44] Anna Weber:<span class="mk">**</span></b> Then step two is the name and the team, and billing waits for the first invoice.</p>
+        </div>
       </article>
     </div>
   </section>
@@ -607,7 +602,7 @@ main > section { position: relative; isolation: isolate; overflow-x: clip; }
           <p class="intro">No database, no account, no cloud. Every call is a folder of plain files on your Mac, in the project it belongs to. Calls are the first source; chats are next.</p>
         </div>
       </div>
-      <figure class="screens reveal" aria-label="The call's folder in the Finder, and its transcript.md open in front">
+      <figure class="screens mac reveal" aria-label="The call's folder in the Finder, and its transcript.md open in front">
         <svg width="0" height="0" style="position: absolute" aria-hidden="true">
           <symbol id="i-chev" viewBox="0 0 12 12"><path d="M4.5 2.5 8 6l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
           <symbol id="i-dir" viewBox="0 0 18 16"><path d="M1 3.2C1 2.4 1.6 1.8 2.4 1.8h4.2c.4 0 .7.1 1 .4l1.3 1.3h6.7c.8 0 1.4.6 1.4 1.4v.6H1z" fill="#5aa4ea"/><path d="M1 5.2h16v8c0 .8-.6 1.4-1.4 1.4H2.4c-.8 0-1.4-.6-1.4-1.4z" fill="#86c3f5"/><path d="M1 5.2h16v.8H1z" fill="#a9d5f8"/></symbol>
