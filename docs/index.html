@@ -764,7 +764,7 @@ main > section { position: relative; isolation: isolate; overflow-x: clip; }
       <div class="ways">
         <article class="way sheet reveal" aria-labelledby="download-title">
           <h3 id="download-title">Download</h3>
-          <p class="meta">Version 0.1.2 · 4.2 MB disk image</p>
+          <p class="meta" id="release">Version 0.1.2 · 4.2 MB disk image</p>
           <ol>
             <li>Open the disk image and drag Agentic Context into Applications.</li>
             <li>Start it, and allow the microphone and system audio recording when macOS asks.</li>
@@ -912,8 +912,9 @@ main > section { position: relative; isolation: isolate; overflow-x: clip; }
 </footer>
 
 <script>
-  const top = document.querySelector('.top')
-  const onScroll = () => top.toggleAttribute('data-scrolled', scrollY > 24)
+  // not `top`: that is the window's own, and declaring it stops the whole script
+  const bar = document.querySelector('.top')
+  const onScroll = () => bar.toggleAttribute('data-scrolled', scrollY > 24)
   addEventListener('scroll', onScroll, { passive: true })
   onScroll()
 
@@ -925,6 +926,18 @@ main > section { position: relative; isolation: isolate; overflow-x: clip; }
     const m = Math.floor(seconds / 60), s = String(seconds % 60).padStart(2, '0')
     clock.textContent = `Recording Google Chrome: ${m}:${s}`
   }, 1000)
+
+  // the Download card names the latest release, as GitHub has it: the button always downloads
+  // that one (releases/latest), and the text written above stays when GitHub does not answer
+  fetch('https://api.github.com/repos/kirill-dev-pro/agentic-context/releases/latest')
+    .then((response) => response.ok ? response.json() : Promise.reject(response.status))
+    .then((release) => {
+      const image = release.assets.find((asset) => asset.name === 'Agentic-Context-macOS.dmg')
+      if (!image) return
+      const version = release.tag_name.replace(/^v/i, '')
+      document.getElementById('release').textContent = `Version ${version} · ${(image.size / 1e6).toFixed(1)} MB disk image`
+    })
+    .catch(() => {})
 </script>
 </body>
 </html>
