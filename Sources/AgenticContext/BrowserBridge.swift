@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 /// The browser extension's way into the app (Extension/ in this repository). Chrome and the
@@ -29,8 +30,11 @@ enum BrowserBridge {
 
     /// Tells every browser on this Mac where the host is: this binary. Called at launch, so
     /// a moved or rebuilt app is found again; a file that already says so is left alone.
-    static func register() {
-        guard let executable = Bundle.main.executablePath else { return }
+    /// `also`: a browser's folder to write into though the browser has not made it yet (one
+    /// installed and not started).
+    static func register(also: String? = nil) {
+        // only the app: a test binary run from .build would take the browsers' host away from it
+        guard Bundle.main.bundleURL.pathExtension == "app", let executable = Bundle.main.executablePath else { return }
         let manifest: [String: Any] = [
             "name": hostName,
             "description": "Agentic Context: the calls the extension sees",
@@ -44,7 +48,7 @@ enum BrowserBridge {
         let support = files.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         for browser in browsers {
             let root = support.appendingPathComponent(browser, isDirectory: true)
-            guard files.fileExists(atPath: root.path) else { continue }
+            guard files.fileExists(atPath: root.path) || browser == also else { continue }
             let hosts = root.appendingPathComponent("NativeMessagingHosts", isDirectory: true)
             let file = hosts.appendingPathComponent("\(hostName).json")
             if (try? Data(contentsOf: file)) == data { continue }
@@ -55,6 +59,86 @@ enum BrowserBridge {
             } catch {
                 log("browser: could not register the extension's host for \(browser) (\(error))")
             }
+        }
+    }
+
+    // MARK: - Installing the extension
+
+    /// Where the extension the app carries (Contents/Resources/Extension) is copied for the
+    /// browser to load unpacked: a folder that stays, and is brought up to date by Install.
+    static var installedExtension: URL { Paths.home.appendingPathComponent("Extension", isDirectory: true) }
+
+    /// The browsers the extension works in, by bundle identifier, with their extensions page.
+    private static let extensionPages: [(id: String, page: String, folder: String)] = [
+        ("com.google.Chrome", "chrome://extensions", "Google/Chrome"),
+        ("company.thebrowser.Browser", "arc://extensions", "Arc/User Data"),
+        ("com.brave.Browser", "brave://extensions", "BraveSoftware/Brave-Browser"),
+        ("com.microsoft.edgemac", "edge://extensions", "Microsoft Edge"),
+        ("com.vivaldi.Vivaldi", "vivaldi://extensions", "Vivaldi"),
+        ("org.chromium.Chromium", "chrome://extensions", "Chromium"),
+        ("com.google.Chrome.beta", "chrome://extensions", "Google/Chrome Beta"),
+        ("com.google.Chrome.canary", "chrome://extensions", "Google/Chrome Canary"),
+    ]
+
+    /// Copies the extension out of the app and says how to load it: the default browser
+    /// when the extension works in it, else the first such browser this Mac has.
+    @MainActor static func install() {
+        let files = FileManager.default
+        guard let bundled = Bundle.main.resourceURL?.appendingPathComponent("Extension", isDirectory: true),
+              files.fileExists(atPath: bundled.appendingPathComponent("manifest.json").path) else {
+            NSWorkspace.shared.open(URL(string: "https://github.com/kirill-dev-pro/agentic-context#meet-telemost-and-teams-in-the-browser-who-speaks-and-the-shared-screen-trial")!)
+            return
+        }
+        let target = installedExtension
+        do {
+            try files.createDirectory(at: Paths.home, withIntermediateDirectories: true)
+            if files.fileExists(atPath: target.path) { try files.removeItem(at: target) }
+            try files.copyItem(at: bundled, to: target)
+            log("browser: the extension is copied to \(target.path)")
+        } catch {
+            log("browser: could not copy the extension (\(error))")
+            let alert = NSAlert()
+            alert.messageText = "The extension could not be copied"
+            alert.informativeText = "\(error.localizedDescription)"
+            NSApp.activate()
+            alert.runModal()
+            return
+        }
+        register()
+
+        let workspace = NSWorkspace.shared
+        let installed = extensionPages.compactMap { entry in workspace.urlForApplication(withBundleIdentifier: entry.id).map { (entry, $0) } }
+        let defaultID = workspace.urlForApplication(toOpen: URL(string: "https://example.com")!).flatMap { Bundle(url: $0)?.bundleIdentifier }
+        let alert = NSAlert()
+        guard let (entry, app) = installed.first(where: { $0.0.id == defaultID }) ?? installed.first else {
+            alert.messageText = "The extension needs Chrome, Arc, Brave, Edge or Vivaldi"
+            alert.informativeText = "It is copied to \(target.path), to load there when one of them is on this Mac. Calls are recorded without it: it only adds the others' names and their shared screens in Google Meet, Teams and Telemost."
+            alert.addButton(withTitle: "OK")
+            alert.addButton(withTitle: "Show in Finder")
+            NSApp.activate()
+            if alert.runModal() == .alertSecondButtonReturn { workspace.activateFileViewerSelecting([target]) }
+            return
+        }
+        // the browser may not have made its folder yet, if it has never been started
+        register(also: entry.folder)
+        let name = files.displayName(atPath: app.path).replacingOccurrences(of: ".app", with: "")
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(target.path, forType: .string)
+        alert.messageText = "Add the extension to \(name)"
+        alert.informativeText = """
+            \(name) opens its Extensions page, and Finder the extension's folder.
+
+            1. Turn on Developer mode, at the top right of the page.
+            2. Drag the Extension folder from Finder onto the page. Or click Load unpacked, press ⌘⇧G, paste (its path is copied) and click Select.
+            3. That is all: in a call in Google Meet, Teams or Telemost it tells the app who speaks and what is shared.
+            """
+        alert.addButton(withTitle: "Open \(name)")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate()
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        workspace.activateFileViewerSelecting([target])
+        if let page = URL(string: entry.page) {
+            workspace.open([page], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
         }
     }
 

@@ -11,7 +11,7 @@
 # Macs is made by release.sh.
 set -eu
 cd "$(dirname "$0")"
-VERSION=${VERSION:-0.1.0}
+VERSION=${VERSION:-0.1.1}
 APP="build/Agentic Context.app"
 
 swift build -c release
@@ -21,6 +21,10 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Agentic Context"
 sed "s/__VERSION__/$VERSION/g" Resources/Info.plist > "$APP/Contents/Info.plist"
+# the icon (drawn in Resources/AppIcon.svg), and the browser extension, which Settings copies
+# out for the browser to load
+cp Resources/AppIcon.icns "$APP/Contents/Resources/"
+rsync -a --exclude '.*' Extension/ "$APP/Contents/Resources/Extension/"
 
 if [ -z "${SIGN_ID:-}" ]; then
 	SIGN_ID=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -1)

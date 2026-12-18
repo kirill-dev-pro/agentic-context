@@ -87,6 +87,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Log.flush()
             exit(0)
         }
+        if moveToApplications() { return }
         try? FileManager.default.createDirectory(at: Paths.calls, withIntermediateDirectories: true)
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
         log("app: Agentic Context \(version), data in \(Paths.home.path)")
@@ -110,11 +111,64 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         detector.onChange = { [weak self] in self?.evaluate() }
         detector.start()
         if settings.permissionsPrimed {
-            log("permissions: microphone \(Self.microphoneStatus())")
+            log("permissions: microphone \(Self.microphoneStatus()), system audio \(SystemAudioPermission.status)")
             evaluate()
         } else {
             askPermissions()
         }
+    }
+
+    /// Started from the disk image (or, quarantined, from where macOS runs it read-only): the
+    /// app would be gone with the image, and the browser's host and Launch at Login would point
+    /// at it. Offers to copy it to Applications and start it there; true when this copy quits.
+    private func moveToApplications() -> Bool {
+        let source = Bundle.main.bundleURL
+        guard source.path.hasPrefix("/Volumes/") || source.path.contains("/AppTranslocation/") else { return false }
+        log("app: started from \(source.path)")
+        let alert = NSAlert()
+        alert.messageText = "Move Agentic Context to Applications?"
+        alert.informativeText = "It runs from the disk image now, and would be gone when the image is ejected. In Applications it keeps recording calls, and can start at login."
+        alert.addButton(withTitle: "Move to Applications")
+        alert.addButton(withTitle: "Not Now")
+        NSApp.activate()
+        guard alert.runModal() == .alertFirstButtonReturn else { return false }
+
+        let files = FileManager.default
+        let target = URL(fileURLWithPath: "/Applications", isDirectory: true).appendingPathComponent(source.lastPathComponent)
+        do {
+            if files.fileExists(atPath: target.path) { try files.trashItem(at: target, resultingItemURL: nil) }
+            try files.copyItem(at: source, to: target)
+            // macOS checked this copy when it first opened; the quarantine flag would make
+            // it run the moved one read-only from elsewhere again
+            let xattr = Process()
+            xattr.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
+            xattr.arguments = ["-dr", "com.apple.quarantine", target.path]
+            try xattr.run()
+            xattr.waitUntilExit()
+        } catch {
+            log("app: could not move to Applications (\(error))")
+            let failed = NSAlert()
+            failed.messageText = "Agentic Context could not be moved"
+            failed.informativeText = "Drag it to Applications in the disk image's window, then open it from there.\n\n\(error.localizedDescription)"
+            failed.runModal()
+            return false
+        }
+        log("app: moved to \(target.path), starting it there")
+        // the new copy quits if this one still runs: it starts once this one is gone
+        let relaunch = Process()
+        relaunch.executableURL = URL(fileURLWithPath: "/bin/sh")
+        relaunch.arguments = ["-c", "while kill -0 \(ProcessInfo.processInfo.processIdentifier) 2>/dev/null; do sleep 0.2; done; open \"$0\"", target.path]
+        try? relaunch.run()
+        Log.flush()
+        NSApp.terminate(nil)
+        return true
+    }
+
+    /// Opening the app again (Finder, Spotlight, Launchpad) while it runs shows the settings:
+    /// it has no window of its own, so it would seem not to start.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        openSettings()
+        return false
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -143,22 +197,40 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The first launch: macOS asks for the microphone, then, when a tap starts, for System
     /// Audio Recording. Asking now keeps the questions out of the first real call.
     private func askPermissions() {
+        // a menu bar app shows nothing else: the checklist says what is set up and what is
+        // still to do (the speech model, summaries, the extension). Opened first, it is what
+        // macOS comes back to after its questions, not the window the app was opened from.
+        openSettings()
         AVCaptureDevice.requestAccess(for: .audio) { granted in
             log("permissions: microphone \(granted ? "allowed" : "denied")")
-            DispatchQueue.main.async {
-                let tap = SystemTap()
-                do {
-                    try tap.start(queue: DispatchQueue(label: "dev.kcrz.agentic-context.permissions"), withOutputDevice: false) { _, _, _ in }
-                } catch {
-                    log("permissions: system audio (\(error))")
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                    tap.stop()
+            SystemAudioPermission.request { allowed in
+                DispatchQueue.main.async {
+                    guard let allowed else { return self.primeWithTap() }
+                    log("permissions: system audio \(allowed ? "allowed" : "denied")")
                     self.settings.permissionsPrimed = true
                     self.settings.save()
                     self.evaluate()
+                    // macOS gives the focus back to the app it was opened from as its question
+                    // closes: then the checklist comes forward again, with both answers
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.openSettings() }
                 }
             }
+        }
+    }
+
+    /// Without TCC's request: a tap makes macOS ask for the system audio.
+    private func primeWithTap() {
+        let tap = SystemTap()
+        do {
+            try tap.start(queue: DispatchQueue(label: "dev.kcrz.agentic-context.permissions"), withOutputDevice: false) { _, _, _ in }
+        } catch {
+            log("permissions: system audio (\(error))")
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            tap.stop()
+            self.settings.permissionsPrimed = true
+            self.settings.save()
+            self.evaluate()
         }
     }
 
@@ -448,24 +520,36 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        // a browser installed since launch gets the extension's host too
+        BrowserBridge.register()
         menu.removeAllItems()
         let status = NSMenuItem(title: statusText(), action: nil, keyEquivalent: "")
         status.isEnabled = false
         menu.addItem(status)
         statusLine = status
 
+        // what is missing, one item each: what to do, and under it what it costs meanwhile
         if settings.summarize, settings.summaryProvider == .openrouter, OpenRouter.apiKey == nil {
-            let missing = NSMenuItem(title: "Calls are not summarized: no OpenRouter key", action: nil, keyEquivalent: "")
-            missing.isEnabled = false
-            menu.addItem(missing)
-            menu.addItem(item("Open Settings…", #selector(openSettings)))
+            let setUp = item("Set Up Titles and Summaries…", #selector(openSettings))
+            setUp.subtitle = "No OpenRouter key: calls are not summarized"
+            // its own symbol: macOS would give it Settings' gear, as if Settings were there twice
+            setUp.image = NSImage(systemSymbolName: "key", accessibilityDescription: nil)
+            menu.addItem(setUp)
+        }
+
+        // asked at the first start; until it is allowed, a call is only the microphone
+        if settings.permissionsPrimed, [.denied, .notAsked].contains(SystemAudioPermission.status) {
+            let allow = item("Allow System Audio…", #selector(allowSystemAudio))
+            allow.subtitle = "Only your side of calls is recorded"
+            allow.image = NSImage(systemSymbolName: "speaker.slash", accessibilityDescription: nil)
+            menu.addItem(allow)
         }
 
         if settings.summarize, notifier.allowed == false {
-            let off = NSMenuItem(title: "Notifications are off: questions wait here", action: nil, keyEquivalent: "")
-            off.isEnabled = false
-            menu.addItem(off)
-            menu.addItem(item("Turn On Notifications…", #selector(openNotificationSettings)))
+            let turnOn = item("Turn On Notifications…", #selector(openNotificationSettings))
+            turnOn.subtitle = "Questions about projects wait here"
+            turnOn.image = NSImage(systemSymbolName: "bell.badge", accessibilityDescription: nil)
+            menu.addItem(turnOn)
         }
 
         if let recording {
@@ -527,6 +611,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuWillOpen(_ menu: NSMenu) {
+        Task { await SystemAudioPermission.refresh() }
         // keeps the recording's clock moving while the menu is open
         menuTimer = timer(1, repeats: true) { [weak self] in
             guard let self else { return }
@@ -627,7 +712,17 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let custom = settings.modelFolder.map { ($0 as NSString).lastPathComponent }
         if let custom {
             let entry = NSMenuItem(title: custom, action: nil, keyEquivalent: "")
-            entry.subtitle = "modelFolder in settings.json"
+            entry.subtitle = "Chosen by hand"
+            entry.toolTip = settings.modelFolder
+            entry.state = .on
+            entry.isEnabled = false
+            menu.addItem(entry)
+            menu.addItem(.separator())
+        }
+        let found = SpeechModel.found(settings)
+        if let found {
+            let entry = NSMenuItem(title: found, action: nil, keyEquivalent: "")
+            entry.subtitle = "MacWhisper's · on this Mac"
             entry.state = .on
             entry.isEnabled = false
             menu.addItem(entry)
@@ -636,13 +731,31 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let current = SpeechModel.chosen(settings)
         for model in SpeechModel.all {
             let entry = item(model.title, #selector(chooseModel(_:)))
-            let where_ = model.isOnDisk ? nil : ModelProgress.shared.isDownloading(model) ? "downloading…" : "download"
-            entry.subtitle = [model.note, where_].compactMap { $0 }.joined(separator: " · ")
-            entry.state = custom == nil && model == current ? .on : .off
+            entry.subtitle = "\(model.note) · \(model.whereabouts)"
+            if !model.isOnDisk { entry.toolTip = "Choosing it downloads it, once" }
+            entry.state = custom == nil && found == nil && model == current ? .on : .off
             entry.representedObject = model.id
             menu.addItem(entry)
         }
+        menu.addItem(.separator())
+        menu.addItem(item("Choose Model Folder…", #selector(chooseModelFolder)))
+        menu.addItem(item("How to Get a Model by Hand…", #selector(handModelHowTo)))
         return menu
+    }
+
+    /// A model's folder downloaded by hand, used where it is.
+    @objc private func chooseModelFolder() {
+        MainActor.assumeIsolated { useHandModel(HandModel.choose()) }
+    }
+
+    @objc private func handModelHowTo() {
+        MainActor.assumeIsolated { useHandModel(HandModel.howTo()) }
+    }
+
+    private func useHandModel(_ folder: URL?) {
+        guard let folder else { return }
+        settings.modelFolder = folder.path
+        settings.save()
     }
 
     private func ignoredMenu() -> NSMenu {
@@ -776,6 +889,17 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         MainActor.assumeIsolated {
             if settingsWindow == nil { settingsWindow = SettingsWindow() }
             settingsWindow?.show(host: self)
+        }
+    }
+
+    /// Asks, if macOS has not asked yet; else its Privacy settings, where it is turned on.
+    @objc private func allowSystemAudio() {
+        if SystemAudioPermission.status == .notAsked {
+            SystemAudioPermission.request { granted in
+                if let granted { log("permissions: system audio \(granted ? "allowed" : "denied")") }
+            }
+        } else {
+            NSWorkspace.shared.open(SystemAudioPermission.settingsURL)
         }
     }
 

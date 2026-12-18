@@ -104,3 +104,78 @@ struct CaptureError: Error, CustomStringConvertible {
     let status: OSStatus
     var description: String { "\(what) failed (\(status))" }
 }
+
+/// Whether macOS lets this app record the system's audio (Privacy & Security › Screen &
+/// System Audio Recording). No public API says it, and a tap it does not allow records
+/// silence without an error: TCC's own preflight and request do, as other apps that record
+/// with process taps ask them. Unknown if a later macOS takes them away.
+///
+/// A process keeps the first answer its preflight got, so a running app asks a new process of
+/// itself (`--system-audio-permission`), which macOS answers as this app, afresh.
+enum SystemAudioPermission {
+    enum Status: String { case allowed, denied, notAsked, unknown }
+
+    private typealias Preflight = @convention(c) (CFString, CFDictionary?) -> Int
+    private typealias Request = @convention(c) (CFString, CFDictionary?, @escaping @convention(block) (Bool) -> Void) -> Void
+    private static let tcc = dlopen("/System/Library/PrivateFrameworks/TCC.framework/Versions/A/TCC", RTLD_NOW)
+    private static let service = "kTCCServiceAudioCapture" as CFString
+    private static let known = Known()
+
+    /// The last answer known (from a new process, or the question's own answer), else this
+    /// process's preflight.
+    static var status: Status { known.value ?? preflight }
+
+    /// What TCC answers this process.
+    static var preflight: Status {
+        guard let tcc, let symbol = dlsym(tcc, "TCCAccessPreflight") else { return .unknown }
+        switch unsafeBitCast(symbol, to: Preflight.self)(service, nil) {
+        case 0: return .allowed
+        case 1: return .denied
+        case 2: return .notAsked
+        default: return .unknown
+        }
+    }
+
+    /// Asks a new process of this app, and keeps its answer for `status`.
+    @discardableResult
+    static func refresh() async -> Status {
+        let fresh = await Task.detached { ask() }.value
+        known.value = fresh
+        return fresh
+    }
+
+    private static func ask() -> Status {
+        guard let executable = Bundle.main.executablePath else { return preflight }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = ["--system-audio-permission"]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return preflight }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return Status(rawValue: String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)) ?? preflight
+    }
+
+    /// macOS asks the user (once; after an answer it only says it): the answer, or nil when
+    /// it cannot be asked this way.
+    static func request(_ done: @escaping (Bool?) -> Void) {
+        guard let tcc, let symbol = dlsym(tcc, "TCCAccessRequest") else { return done(nil) }
+        unsafeBitCast(symbol, to: Request.self)(service, nil) { granted in
+            known.value = granted ? .allowed : .denied
+            done(granted)
+        }
+    }
+
+    static let settingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!
+
+    private final class Known: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: Status?
+        var value: Status? {
+            get { lock.withLock { stored } }
+            set { lock.withLock { stored = newValue } }
+        }
+    }
+}

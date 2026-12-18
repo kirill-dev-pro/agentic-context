@@ -2,14 +2,15 @@
 # Builds what a GitHub release of Agentic Context holds, in build/release/:
 #
 #   Agentic-Context-macOS.dmg       the app for Apple silicon, signed with a Developer ID,
-#                                   and a link to Applications to drag it into
+#                                   and a link to Applications to drag it into; the app
+#                                   carries the extension too (Settings › Install…)
 #   Agentic-Context-Extension.zip   the browser extension, a folder to load unpacked
 #   SHA256SUMS
 #
 # The names carry no version, so the page links to releases/latest/download/<name> and
 # needs no change for a new release; the version is in the app and the dmg's volume name.
 #
-#   ./release.sh                                    VERSION=0.1.0 by default
+#   ./release.sh                                    VERSION=0.1.1 by default
 #   NOTARY_PROFILE=agentic-context ./release.sh     also notarize the app and the dmg, and staple
 #
 # The notary profile is made once, and kept in the login keychain:
@@ -21,7 +22,7 @@
 # Publish: gh release create v$VERSION build/release/* --title "Agentic Context $VERSION"
 set -eu
 cd "$(dirname "$0")"
-export VERSION=${VERSION:-0.1.0}
+export VERSION=${VERSION:-0.1.1}
 if [ -z "${SIGN_ID:-}" ]; then
 	SIGN_ID=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)
 	[ -n "$SIGN_ID" ] || { echo "release.sh: no Developer ID Application certificate in the keychain" >&2; exit 1; }
@@ -51,8 +52,23 @@ fi
 STAGE=$(mktemp -d)
 ditto "$APP" "$STAGE/Agentic Context.app"
 ln -s /Applications "$STAGE/Applications"
-hdiutil create -quiet -volname "Agentic Context $VERSION" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$DMG"
+# the window it opens in: 560 by 380, 128-point icons, the app left of Applications
+# (Resources/dmg.DS_Store, written with Python's ds_store, so no Finder window opens here),
+# and the volume's icon, the app's
+cp Resources/dmg.DS_Store "$STAGE/.DS_Store"
+cp Resources/AppIcon.icns "$STAGE/.VolumeIcon.icns"
+RW="$OUT/rw.dmg"
+hdiutil create -quiet -volname "Agentic Context $VERSION" -srcfolder "$STAGE" -fs HFS+ -format UDRW -ov "$RW"
 rm -rf "$STAGE"
+# the volume icon shows once its root has the custom-icon flag: set on the image, mounted
+# out of Finder's sight
+MOUNT=$(mktemp -d)
+hdiutil attach -quiet -nobrowse -noautoopen -mountpoint "$MOUNT" "$RW"
+SetFile -a C "$MOUNT"
+hdiutil detach -quiet "$MOUNT"
+rmdir "$MOUNT" 2>/dev/null || true
+hdiutil convert -quiet "$RW" -format UDZO -ov -o "$DMG"
+rm -f "$RW"
 codesign --force --timestamp --sign "$SIGN_ID" "$DMG"
 if [ -n "${NOTARY_PROFILE:-}" ]; then
 	notarize "$DMG"

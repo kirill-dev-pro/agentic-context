@@ -18,7 +18,7 @@ struct Check: Identifiable {
     enum State { case ready, waiting, problem }
     let id: String
     let title: String
-    let detail: String
+    var detail: String
     let state: State
     var action: (title: String, run: () -> Void)?
 }
@@ -51,8 +51,10 @@ final class SettingsModel: ObservableObject {
         Task { await refresh() }
     }
 
+    /// Calls are recorded whole: both sides, and transcribed (a model being downloaded will
+    /// be there when one ends).
     var ready: Bool {
-        !checks.contains { $0.state == .problem && ["microphone", "speech"].contains($0.id) }
+        !checks.contains { $0.state == .problem && ["microphone", "system", "speech"].contains($0.id) }
             && checks.first { $0.id == "microphone" }?.state == .ready
     }
 
@@ -65,10 +67,10 @@ final class SettingsModel: ObservableObject {
         hasOpenRouterKey = OpenRouter.apiKey != nil
         hasLocalKey = Keychain.read(account: LocalServer.keychainAccount) != nil
 
+        BrowserBridge.register()
+        await SystemAudioPermission.refresh()
         var checks = [microphone(), systemAudio(), notifications(host.notificationsAllowed), speechModel()]
-        let summary = await SummaryModels.check(settings)
-        checks.append(Check(id: "summaries", title: "Titles and summaries", detail: summary.detail,
-                            state: summary.ready ? .ready : settings.summarize ? .problem : .waiting))
+        checks.append(await summaries())
         checks += [browser(), automatic(), login()]
         self.checks = checks
 
@@ -98,15 +100,36 @@ final class SettingsModel: ObservableObject {
 
     /// macOS does not tell whether the system audio may be recorded; the last call does.
     private func systemAudio() -> Check {
-        let open = ("Open Privacy Settings", { Self.open("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") })
-        guard let last = CallStore.list(limit: 20).first(where: { $0.meta.systemPeak != nil && ($0.meta.duration ?? 0) >= 30 }) else {
-            return Check(id: "system", title: "System audio (the other side)", detail: "macOS asks on the first call", state: .waiting)
+        let title = "System audio (the other side)"
+        let open = ("Open Privacy Settings", { _ = NSWorkspace.shared.open(SystemAudioPermission.settingsURL) })
+        let last = CallStore.list(limit: 20).first(where: { $0.meta.systemPeak != nil && ($0.meta.duration ?? 0) >= 30 })
+        switch SystemAudioPermission.status {
+        case .allowed:
+            if let last, (last.meta.systemPeak ?? 0) > 0 {
+                return Check(id: "system", title: title, detail: "Allowed, and heard in the last call, \(Self.relative(last.meta.started))", state: .ready)
+            }
+            return Check(id: "system", title: title, detail: "Allowed", state: .ready)
+        case .denied:
+            return Check(id: "system", title: title, detail: "Not allowed: only your side of calls is recorded. Turn on Agentic Context under System Audio Recording Only",
+                         state: .problem, action: open)
+        case .notAsked:
+            return Check(id: "system", title: title, detail: "Not allowed yet: only your side of calls would be recorded", state: .problem,
+                         action: ("Allow…", { [weak self] in
+                             SystemAudioPermission.request { _ in Task { @MainActor in await self?.refresh() } }
+                         }))
+            // (a tap asks too: the first call would)
+        case .unknown:
+            break
+        }
+        // macOS did not say: the last call does
+        guard let last else {
+            let detail = settings.permissionsPrimed ? "macOS asked at the first start; the first call shows it is heard" : "macOS asks on the first call"
+            return Check(id: "system", title: title, detail: detail, state: .waiting)
         }
         if (last.meta.systemPeak ?? 0) > 0 {
-            return Check(id: "system", title: "System audio (the other side)",
-                         detail: "Heard in the last call, \(Self.relative(last.meta.started))", state: .ready)
+            return Check(id: "system", title: title, detail: "Heard in the last call, \(Self.relative(last.meta.started))", state: .ready)
         }
-        return Check(id: "system", title: "System audio (the other side)",
+        return Check(id: "system", title: title,
                      detail: "The last call's system audio was silent: allow Agentic Context in Screen & System Audio Recording",
                      state: .problem, action: open)
     }
@@ -126,15 +149,18 @@ final class SettingsModel: ObservableObject {
     private func speechModel() -> Check {
         if let custom = settings.modelFolder, !custom.isEmpty {
             return Transcriber.findModel(settings) == nil
-                ? Check(id: "speech", title: "Speech model", detail: "modelFolder is not a WhisperKit model: \(custom)", state: .problem)
-                : Check(id: "speech", title: "Speech model", detail: "\((custom as NSString).lastPathComponent), from settings.json", state: .ready)
+                ? Check(id: "speech", title: "Speech model", detail: "The folder chosen is not a WhisperKit model (any more): \(custom)", state: .problem,
+                        action: ("Choose Folder…", { [weak self] in
+                            if let folder = HandModel.choose() { self?.update { $0.modelFolder = folder.path } }
+                        }))
+                : Check(id: "speech", title: "Speech model", detail: "\((custom as NSString).lastPathComponent), chosen by hand", state: .ready)
         }
         let model = SpeechModel.chosen(settings)
-        if model.isOnDisk {
-            return Check(id: "speech", title: "Speech model", detail: "\(model.title), on this Mac", state: .ready)
-        }
         if ModelProgress.shared.isDownloading(model) {
             return Check(id: "speech", title: "Speech model", detail: ModelProgress.shared.status ?? "Downloading…", state: .waiting)
+        }
+        if model.isOnDisk {
+            return Check(id: "speech", title: "Speech model", detail: "\(model.title), on this Mac", state: .ready)
         }
         if settings.transcriptionModel == nil, let found = Transcriber.findModel(settings) {
             return Check(id: "speech", title: "Speech model", detail: "\(found.name), from MacWhisper", state: .ready)
@@ -143,10 +169,27 @@ final class SettingsModel: ObservableObject {
                      action: ("Download", { Task.detached { try? await ModelDownloads.shared.ensure(model) } }))
     }
 
+    /// Ready, or what to do: with no OpenRouter key, Apple's model when this Mac has it,
+    /// else where the key comes from.
+    private func summaries() async -> Check {
+        let summary = await SummaryModels.check(settings)
+        var check = Check(id: "summaries", title: "Titles and summaries", detail: summary.detail,
+                          state: summary.ready ? .ready : settings.summarize ? .problem : .waiting)
+        guard !summary.ready, settings.summarize, settings.summaryProvider == .openrouter, OpenRouter.apiKey == nil else { return check }
+        if #available(macOS 26.0, *), AppleModel.check().ready {
+            check.detail = "No OpenRouter key: paste one below, or use Apple's model on this Mac"
+            check.action = ("Use Apple Intelligence", { [weak self] in self?.update { $0.summaryProvider = .apple } })
+        } else {
+            check.detail = "No OpenRouter key: paste one below"
+            check.action = ("Get a Key", { Self.open("https://openrouter.ai/settings/keys") })
+        }
+        return check
+    }
+
     private func browser() -> Check {
         let sessions = (try? FileManager.default.contentsOfDirectory(at: BrowserBridge.folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
         let latest = sessions.compactMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }.max()
-        let install = ("How to Install", { Self.open("https://github.com/kirill-dev-pro/agentic-context#meet-telemost-and-teams-in-the-browser-who-speaks-and-the-shared-screen-trial") })
+        let install = ("Install…", { BrowserBridge.install() })
         guard let latest else {
             return Check(id: "browser", title: "Browser extension (names, shared screens)",
                          detail: "No call seen yet in Meet, Teams or Telemost", state: .waiting, action: install)
@@ -247,17 +290,35 @@ struct SettingsView: View {
 
             Section("Transcription") {
                 Picker("Speech model", selection: Binding(
-                    get: { SpeechModel.chosen(model.settings).id },
-                    set: { id in model.update { $0.transcriptionModel = id; $0.modelFolder = nil } }
+                    get: {
+                        if let folder = model.settings.modelFolder, !folder.isEmpty { return "folder" }
+                        return SpeechModel.found(model.settings) == nil ? SpeechModel.chosen(model.settings).id : ""
+                    },
+                    set: { id in if !["", "folder"].contains(id) { model.update { $0.transcriptionModel = id; $0.modelFolder = nil } } }
                 )) {
-                    ForEach(SpeechModel.all, id: \.id) { speech in
-                        Text("\(speech.title) — \(speech.note)\(speech.isOnDisk ? "" : " · download")").tag(speech.id)
+                    if let folder = model.settings.modelFolder, !folder.isEmpty {
+                        Text("\((folder as NSString).lastPathComponent) — chosen by hand").tag("folder")
+                    } else if let found = SpeechModel.found(model.settings) {
+                        Text("\(found) — MacWhisper's · on this Mac").tag("")
                     }
+                    ForEach(SpeechModel.all, id: \.id) { speech in
+                        Text("\(speech.title) — \(speech.note) · \(speech.whereabouts)").tag(speech.id)
+                    }
+                }
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("A model on disk")
+                        Text(model.settings.modelFolder.flatMap { $0.isEmpty ? nil : $0 } ?? "A WhisperKit model's folder, downloaded by hand")
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    }
+                    Spacer()
+                    Button("How to Get One…") { use(HandModel.howTo()) }
+                    Button("Choose Folder…") { use(HandModel.choose()) }
                 }
                 Picker("Language", selection: binding(\.language)) {
                     ForEach(Self.options(Self.languages, current: model.settings.language), id: \.0) { Text($0.1).tag($0.0) }
                 }
-                Text("Whisper finds one language per call by itself; Parakeet as it goes. Parakeet knows 25 European languages.")
+                Text("A model that is not downloaded yet is downloaded when you choose it, once. Whisper finds one language per call by itself; Parakeet as it goes. Parakeet knows 25 European languages.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
@@ -372,6 +433,12 @@ struct SettingsView: View {
         }
     }
 
+    /// A model's folder chosen by hand: calls are transcribed with it, where it is.
+    private func use(_ folder: URL?) {
+        guard let folder else { return }
+        model.update { $0.modelFolder = folder.path }
+    }
+
     private func binding<Value>(_ path: WritableKeyPath<Settings, Value>) -> Binding<Value> {
         Binding(get: { model.settings[keyPath: path] }, set: { value in model.update { $0[keyPath: path] = value } })
     }
@@ -402,10 +469,18 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             window.isReleasedWhenClosed = false
             window.delegate = self
             window.center()
+            // no field has the focus at first: the key's secure field would bring up
+            // macOS's Passwords button over the window
+            window.initialFirstResponder = window.contentView
             self.window = window
         }
         NSApp.activate()
         window?.makeKeyAndOrderFront(nil)
+        // in front even when macOS keeps another app active (the Finder the app was opened from)
+        window?.orderFrontRegardless()
+        DispatchQueue.main.async { [weak window] in
+            if window?.firstResponder is NSText { window?.makeFirstResponder(window?.contentView) }
+        }
     }
 
     func windowWillClose(_ notification: Notification) {

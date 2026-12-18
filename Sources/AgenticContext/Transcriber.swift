@@ -69,9 +69,7 @@ actor Transcriber {
     /// folder, else one MacWhisper has downloaded. Nothing is downloaded here.
     static func findModel(_ settings: Settings) -> ModelLocation? {
         let files = FileManager.default
-        func isModel(_ url: URL) -> Bool {
-            files.fileExists(atPath: url.appendingPathComponent("AudioEncoder.mlmodelc").path)
-        }
+        func isModel(_ url: URL) -> Bool { SpeechModel.isWhisperModel(url) }
         let own = SpeechModel.folder
         if let custom = settings.modelFolder, !custom.isEmpty {
             let folder = URL(fileURLWithPath: (custom as NSString).expandingTildeInPath, isDirectory: true)
@@ -82,12 +80,7 @@ actor Transcriber {
             return ModelLocation(folder: folder, tokenizers: hasTokenizers ? base : own)
         }
         let bases = whisperBases
-        // large-v3-v20240930 is large-v3-turbo: close to large-v3 in quality, several times faster
-        let preferred = [
-            "openai_whisper-large-v3-v20240930", "openai_whisper-large-v3-v20240930_turbo",
-            "openai_whisper-large-v3-v20240930_626MB", "openai_whisper-large-v3_turbo", "openai_whisper-large-v3",
-            "openai_whisper-medium", "openai_whisper-small", "openai_whisper-base", "openai_whisper-tiny",
-        ]
+        let preferred = Self.preferredWhisper
         for base in bases {
             let repository = base.appendingPathComponent("models/argmaxinc/whisperkit-coreml", isDirectory: true)
             let found = ((try? files.contentsOfDirectory(at: repository, includingPropertiesForKeys: nil)) ?? []).filter(isModel)
@@ -97,6 +90,14 @@ actor Transcriber {
         }
         return nil
     }
+
+    /// Which Whisper model to take when there are several, best first. large-v3-v20240930 is
+    /// large-v3-turbo: close to large-v3 in quality, several times faster.
+    static let preferredWhisper = [
+        "openai_whisper-large-v3-v20240930", "openai_whisper-large-v3-v20240930_turbo",
+        "openai_whisper-large-v3-v20240930_626MB", "openai_whisper-large-v3_turbo", "openai_whisper-large-v3",
+        "openai_whisper-medium", "openai_whisper-small", "openai_whisper-base", "openai_whisper-tiny",
+    ]
 
     /// The engine for the settings' model, loaded once and kept until another is chosen.
     /// A model chosen in the menu and not on disk yet is downloaded first.

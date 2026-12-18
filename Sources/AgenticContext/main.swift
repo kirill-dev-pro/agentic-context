@@ -17,12 +17,20 @@ import SwiftUI
 //   Agentic Context --hold-mic N       read the microphone for N seconds, as a calling app would (tests)
 //   Agentic Context --menu             print the menu as text (tests)
 //   Agentic Context --settings-snapshot FILE   the settings window as a PNG, never shown (tests)
+//   Agentic Context --system-audio-permission  allowed, denied, notAsked or unknown (the app asks it)
 //   Agentic Context chrome-extension://…/   started by a browser: the extension's host (BrowserBridge)
 
 let arguments = CommandLine.arguments
 
 if BrowserBridge.isHostLaunch(arguments) {
     BrowserBridge.runHost()
+}
+
+if arguments.contains("--system-audio-permission") {
+    // what macOS answers now about recording the system audio: the running app asks this
+    // way, since its own process keeps the first answer (SystemAudioPermission)
+    print(SystemAudioPermission.preflight.rawValue)
+    exit(0)
 }
 
 if arguments.contains("--list") {

@@ -46,6 +46,19 @@ struct SpeechModel: Equatable {
         named(settings.transcriptionModel) ?? standard
     }
 
+    /// With no choice made and the standard model not here: the Whisper model found on disk
+    /// (MacWhisper's) that calls are transcribed with, by its folder's name.
+    static func found(_ settings: Settings) -> String? {
+        guard settings.transcriptionModel == nil, settings.modelFolder?.isEmpty ?? true, !standard.isOnDisk else { return nil }
+        return Transcriber.findModel(settings)?.name
+    }
+
+    /// After its note in the lists: here, coming, or not here (choosing it downloads it).
+    var whereabouts: String {
+        if ModelProgress.shared.isDownloading(self) { return "downloading…" }
+        return isOnDisk ? "on this Mac" : "not downloaded"
+    }
+
     // MARK: On disk
 
     /// Our own models: Whisper's under models/argmaxinc/whisperkit-coreml/, Parakeet's in a
@@ -64,11 +77,40 @@ struct SpeechModel: Equatable {
     static func whisper(_ variant: String) -> ModelLocation? {
         for base in Transcriber.whisperBases {
             let folder = base.appendingPathComponent("models/argmaxinc/whisperkit-coreml/\(variant)", isDirectory: true)
-            if FileManager.default.fileExists(atPath: folder.appendingPathComponent("AudioEncoder.mlmodelc").path) {
-                return ModelLocation(folder: folder, tokenizers: base)
-            }
+            if isWhisperModel(folder) { return ModelLocation(folder: folder, tokenizers: base) }
         }
         return nil
+    }
+
+    /// The WhisperKit model in a folder chosen by hand: the folder itself, or one inside it (a
+    /// download of argmaxinc/whisperkit-coreml keeps it a folder or two down); of several, the
+    /// best (Transcriber.preferredWhisper).
+    static func whisperModel(in folder: URL) -> URL? {
+        if isWhisperModel(folder) { return folder }
+        guard let walk = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else { return nil }
+        var found: [URL] = []
+        while let url = walk.nextObject() as? URL {
+            // a model's parts are folders too: no model is inside them, nor inside a model
+            if url.pathExtension == "mlmodelc" || walk.level > 5 {
+                walk.skipDescendants()
+                continue
+            }
+            if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true, isWhisperModel(url) {
+                found.append(url)
+                walk.skipDescendants()
+            }
+        }
+        let rank = { (url: URL) in Transcriber.preferredWhisper.firstIndex(of: url.lastPathComponent) ?? Int.max }
+        return found.min { (rank($0), $0.lastPathComponent) < (rank($1), $1.lastPathComponent) }
+    }
+
+    /// Whether a WhisperKit model folder has all its parts. A download under way has some:
+    /// each file comes in whole (it is downloaded beside and moved in), the folders at once.
+    static func isWhisperModel(_ folder: URL) -> Bool {
+        ["AudioEncoder.mlmodelc/weights/weight.bin", "AudioEncoder.mlmodelc/coremldata.bin",
+         "MelSpectrogram.mlmodelc/coremldata.bin", "TextDecoder.mlmodelc/weights/weight.bin",
+         "TextDecoder.mlmodelc/coremldata.bin", "config.json", "generation_config.json"]
+            .allSatisfy { FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path) }
     }
 
     /// FluidAudio keeps a version's files in a folder named after its repository, beside the
