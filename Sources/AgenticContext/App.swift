@@ -16,6 +16,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let transcriber = Transcriber()
     private let summarizer = Summarizer()
     private let notifier = Notifier()
+    private let updater = Updater()
     private var settingsWindow: SettingsWindow?
     private var statusItem: NSStatusItem!
 
@@ -52,6 +53,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = Self.editMenu()
         notifier.onAnswer = { [weak self] key, answer in self?.answer(key, answer) }
+        notifier.onUpdate = { [weak self] restart in
+            guard let self else { return }
+            if restart { self.updater.install() } else { self.updater.offer() }
+        }
         notifier.start()
     }
 
@@ -92,6 +97,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
         log("app: Agentic Context \(version), data in \(Paths.home.path)")
         BrowserBridge.register()
+        BrowserBridge.refreshInstalledExtension()
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let menu = NSMenu()
@@ -110,6 +116,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         detector.onChange = { [weak self] in self?.evaluate() }
         detector.start()
+        startUpdates()
         if settings.permissionsPrimed {
             log("permissions: microphone \(Self.microphoneStatus()), system audio \(SystemAudioPermission.status)")
             evaluate()
@@ -154,13 +161,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return false
         }
         log("app: moved to \(target.path), starting it there")
-        // the new copy quits if this one still runs: it starts once this one is gone
-        let relaunch = Process()
-        relaunch.executableURL = URL(fileURLWithPath: "/bin/sh")
-        relaunch.arguments = ["-c", "while kill -0 \(ProcessInfo.processInfo.processIdentifier) 2>/dev/null; do sleep 0.2; done; open \"$0\"", target.path]
-        try? relaunch.run()
-        Log.flush()
-        NSApp.terminate(nil)
+        Updater.relaunch(target)
         return true
     }
 
@@ -182,6 +183,19 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func didWake() {
         evaluate()
+        updater.checkIfDue()
+    }
+
+    /// New versions from GitHub: looked for by itself unless Settings says not to; one is
+    /// installed only between calls.
+    private func startUpdates() {
+        updater.automatic = { [weak self] in self?.settings.checkForUpdates ?? false }
+        updater.canInstall = { [weak self] in
+            guard let self else { return false }
+            return self.recording == nil && self.working == nil && self.queue.isEmpty && ModelProgress.shared.status == nil
+        }
+        updater.announce = { [weak self] release, ready in self?.notifier.update(version: release.version, ready: ready) }
+        updater.start()
     }
 
     private static func microphoneStatus() -> String {
@@ -552,6 +566,24 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(turnOn)
         }
 
+        switch updater.state {
+        case .ready(let release, _):
+            // chosen during a call: it says so, and there is nothing more to click
+            let update = updater.waitingToInstall
+                ? NSMenuItem(title: "Updating to \(release.version) After the Call", action: nil, keyEquivalent: "")
+                : item("Restart to Update to \(release.version)", #selector(installUpdate))
+            update.subtitle = updater.waitingToInstall ? "It restarts once the call is saved" : "Downloaded and checked: a few seconds"
+            update.image = NSImage(systemSymbolName: "arrow.down.circle", accessibilityDescription: nil)
+            menu.addItem(update)
+        case .manual(let release):
+            let download = item("Download Version \(release.version)…", #selector(showUpdate))
+            download.subtitle = "This copy cannot update itself where it is"
+            download.image = NSImage(systemSymbolName: "arrow.down.circle", accessibilityDescription: nil)
+            menu.addItem(download)
+        default:
+            break
+        }
+
         if let recording {
             menu.addItem(item("Stop Recording", #selector(stopFromMenu)))
             if recording.trigger == "auto", let app = recording.app {
@@ -605,6 +637,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let login = item("Launch at Login", #selector(toggleLogin))
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(login)
+        if updater.isAvailable {
+            let check = item("Check for Updates…", #selector(checkForUpdates))
+            check.subtitle = "Version \(Updater.currentVersion)"
+            menu.addItem(check)
+        }
 
         menu.addItem(.separator())
         menu.addItem(item("Quit Agentic Context", #selector(quit), key: "q"))
@@ -903,6 +940,18 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    @objc private func installUpdate() {
+        updater.install()
+    }
+
+    @objc private func showUpdate() {
+        updater.offer()
+    }
+
+    @objc private func checkForUpdates() {
+        updater.check(userInitiated: true)
+    }
+
     @objc private func openNotificationSettings() {
         NSWorkspace.shared.open(Notifier.settingsURL)
     }
@@ -986,6 +1035,8 @@ extension AppController: SettingsHost {
 
     var notificationsAllowed: Bool? { notifier.allowed }
 
+    var updateLine: Check { updater.settingsLine }
+
     /// A change in the settings window: saved, and acted on.
     func apply(_ new: Settings) {
         let old = settings
@@ -993,6 +1044,7 @@ extension AppController: SettingsHost {
         settings.save()
         log("settings: changed in the settings window")
         if new.autoRecord != old.autoRecord { evaluate() }
+        if new.checkForUpdates, !old.checkForUpdates { updater.checkIfDue() }
         if new.transcriptionModel != old.transcriptionModel, let model = SpeechModel.named(new.transcriptionModel), !model.isOnDisk {
             Task.detached { try? await ModelDownloads.shared.ensure(model) }
         }

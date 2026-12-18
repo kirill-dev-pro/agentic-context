@@ -47,11 +47,24 @@ browser extension. The extension (below) comes inside the app: Install… in Set
 it to `~/Library/Application Support/Agentic Context/Extension` and opens the browser's
 extensions page; `Agentic-Context-Extension.zip` next to the disk image is the same folder.
 
+From 0.1.2 on, the app updates itself from these releases. A few times a day it asks GitHub
+for the latest one; a newer disk image is downloaded in the background and checked before
+anything is offered: the file is the one GitHub lists (its sha256), and the app in it is
+this app, in the version the release names, signed with the same team's Developer ID and
+notarized. Then the menu has Restart to Update (and a notification its Restart Now): the app
+is replaced where it is, so the permissions macOS gave it stay, and starts again. Never
+during a call or while one is being transcribed or summarized: a click then waits for it. A
+copy that cannot replace itself (run from the disk image, or from a folder it may not write
+to) offers the release's page instead. Check for Updates… is in the menu; Settings shows the
+version and can turn the checks off. After an update, the extension's copy in Application
+Support is brought up to date too; the browser reads it when it starts.
+
 `./release.sh` makes both, in `build/release/`, signed with the first Developer ID
 Application certificate in the keychain; with `NOTARY_PROFILE=<profile>` (made once with
 `xcrun notarytool store-credentials`) it also notarizes the app and the disk image and
 staples them. The file names carry no version, so `releases/latest/download/<name>` always
-points at the newest.
+points at the newest; the app finds its update by the disk image's name too, so it stays
+`Agentic-Context-macOS.dmg`.
 
 ## Build and run
 
@@ -130,6 +143,7 @@ and while it is the status line says how far along), Settings… (⌘,), Launch 
 | `modelFolder` | none | a WhisperKit model folder, which wins over `transcriptionModel`; set by Choose Model Folder… |
 | `minimumCallSeconds` | `15` | shorter automatic recordings are thrown away |
 | `keepRawTracks` | `false` | keep `mic.caf` and `system.caf` beside `audio.m4a` |
+| `checkForUpdates` | `true` | look for new versions on GitHub by itself (Settings › Updates) |
 | `summarize` | `true` | title, summarize and file each call after its transcript |
 | `projectsFolder` | none | the projects' folder; without it `Projects/` here |
 | `summaryProvider` | `"openrouter"` | where the language model runs: `openrouter`, `local` (a server that speaks OpenAI's API) or `apple` (Apple's on-device model) |

@@ -32,6 +32,10 @@
 	<string>Agentic Context records your side of a call.</string>
 	<key>NSUserNotificationAlertStyle</key>
 	<string>alert</string>
+	<key>AgenticContextUpdateRepository</key>
+	<string>kirill-dev-pro/agentic-context</string>
+	<key>AgenticContextUpdateTeamID</key>
+	<string>4WBMGP6C2S</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Agentic Context records the other side of a call: the audio your Mac plays.</string>
 </dict>

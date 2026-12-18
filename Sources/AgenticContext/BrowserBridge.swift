@@ -68,6 +68,27 @@ enum BrowserBridge {
     /// browser to load unpacked: a folder that stays, and is brought up to date by Install.
     static var installedExtension: URL { Paths.home.appendingPathComponent("Extension", isDirectory: true) }
 
+    /// After an update the app may carry a newer extension: the copy the browser loads, when
+    /// there is one, becomes the same (the browser reads it again when it starts).
+    static func refreshInstalledExtension() {
+        let files = FileManager.default
+        let target = installedExtension
+        guard let bundled = Bundle.main.resourceURL?.appendingPathComponent("Extension", isDirectory: true),
+              files.fileExists(atPath: bundled.appendingPathComponent("manifest.json").path),
+              files.fileExists(atPath: target.path),
+              !files.contentsEqual(atPath: bundled.path, andPath: target.path) else { return }
+        do {
+            let work = try files.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: target, create: true)
+            defer { try? files.removeItem(at: work) }
+            let copy = work.appendingPathComponent("Extension", isDirectory: true)
+            try files.copyItem(at: bundled, to: copy)
+            _ = try files.replaceItemAt(target, withItemAt: copy)
+            log("browser: the extension in \(target.path) is the app's again")
+        } catch {
+            log("browser: could not bring the extension in \(target.path) up to date (\(error))")
+        }
+    }
+
     /// The browsers the extension works in, by bundle identifier, with their extensions page.
     private static let extensionPages: [(id: String, page: String, folder: String)] = [
         ("com.google.Chrome", "chrome://extensions", "Google/Chrome"),

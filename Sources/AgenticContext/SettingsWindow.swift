@@ -9,6 +9,8 @@ protocol SettingsHost: AnyObject {
     var currentSettings: Settings { get }
     func apply(_ settings: Settings)
     var notificationsAllowed: Bool? { get }
+    /// This version, and what the updater knows of a newer one.
+    var updateLine: Check { get }
     /// Summarizes again the calls that could not be summarized; how many there were.
     func summarizeFailed() -> Int
 }
@@ -30,6 +32,7 @@ final class SettingsModel: ObservableObject {
     @Published var localModels: [String] = []
     @Published var localServerName = ""
     @Published var failedSummaries = 0
+    @Published var update: Check?
     @Published var hasOpenRouterKey = OpenRouter.apiKey != nil
     @Published var hasLocalKey = Keychain.read(account: LocalServer.keychainAccount) != nil
 
@@ -73,6 +76,7 @@ final class SettingsModel: ObservableObject {
         checks.append(await summaries())
         checks += [browser(), automatic(), login()]
         self.checks = checks
+        update = host.updateLine
 
         if settings.summaryProvider == .local, let server = await LocalServer.find(settings.localServer) {
             localServerName = "\(server.name) at \(server.endpoint.host ?? ""):\(server.endpoint.port.map(String.init) ?? "")"
@@ -347,6 +351,13 @@ struct SettingsView: View {
                     }
                 }
             }
+
+            Section("Updates") {
+                if let update = model.update { row(update) }
+                Toggle("Look for new versions by itself", isOn: binding(\.checkForUpdates))
+                Text("From the app's releases on GitHub, a few times a day. A new version is downloaded and checked in the background, and installed when you choose Restart to Update, never during a call.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
         .frame(minWidth: 560, idealWidth: 600, minHeight: 640, idealHeight: 820)
@@ -384,7 +395,11 @@ struct SettingsView: View {
             }
             Spacer()
             if let action = check.action {
-                Button(action.title) { action.run() }.controlSize(.small)
+                Button(action.title) {
+                    action.run()
+                    Task { await model.refresh() }
+                }
+                .controlSize(.small)
             }
         }
     }

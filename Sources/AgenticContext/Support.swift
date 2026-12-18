@@ -88,6 +88,8 @@ struct Settings: Codable, Equatable {
     var keepRawTracks = false
     /// The permission prompts were shown once.
     var permissionsPrimed = false
+    /// Look for new versions on GitHub by itself (Updater).
+    var checkForUpdates = true
 
     /// After the transcript, a language model (through OpenRouter) gives the call a title,
     /// a summary and tags, and files it into a project (or asks which one).
@@ -134,6 +136,7 @@ struct Settings: Codable, Equatable {
         minimumCallSeconds = try values.decodeIfPresent(Double.self, forKey: .minimumCallSeconds) ?? defaults.minimumCallSeconds
         keepRawTracks = try values.decodeIfPresent(Bool.self, forKey: .keepRawTracks) ?? defaults.keepRawTracks
         permissionsPrimed = try values.decodeIfPresent(Bool.self, forKey: .permissionsPrimed) ?? defaults.permissionsPrimed
+        checkForUpdates = try values.decodeIfPresent(Bool.self, forKey: .checkForUpdates) ?? defaults.checkForUpdates
         summarize = try values.decodeIfPresent(Bool.self, forKey: .summarize) ?? defaults.summarize
         projectsFolder = try values.decodeIfPresent(String.self, forKey: .projectsFolder)
         summaryProvider = (try? values.decodeIfPresent(SummaryProvider.self, forKey: .summaryProvider)) ?? defaults.summaryProvider

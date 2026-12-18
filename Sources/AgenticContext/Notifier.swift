@@ -19,6 +19,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
 
     /// Called on the main thread with the call's key and what was chosen.
     var onAnswer: ((Int, Answer) -> Void)?
+    /// A click on the new version's notification: true for its Restart Now button.
+    var onUpdate: ((_ restart: Bool) -> Void)?
 
     /// Lazy: outside an app bundle (the tests run the bare binary) asking for it crashes.
     private lazy var center = UNUserNotificationCenter.current()
@@ -31,6 +33,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
 
     func start() {
         center.delegate = self
+        // about a version this launch may already be, or that is looked for again
+        center.removeDeliveredNotifications(withIdentifiers: [Self.update])
         center.requestAuthorization(options: [.alert, .sound]) { granted, error in
             log("notifications: \(granted ? "allowed" : "not allowed")\(error.map { " (\($0))" } ?? "")")
             self.refresh()
@@ -75,6 +79,26 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         actions += [newProjectAction(title: "Move to a New Project…"), choose(title: "Move…"), skip(title: "Take Out of “\(meta.project ?? "the project")”")]
         post(meta, kind: "filed", content: content, actions: actions)
     }
+
+    /// A new version, downloaded and checked: Restart Now. Or, for a copy that cannot
+    /// replace itself, out: a click shows where to get it.
+    func update(version: String, ready: Bool) {
+        let content = UNMutableNotificationContent()
+        content.title = ready ? "Agentic Context \(version) is ready" : "Agentic Context \(version) is out"
+        content.body = ready ? "Restart to update: here, or from the menu. A call is never cut short." : "Click to see what is new and where to download it."
+        content.userInfo = ["kind": Self.update]
+        if ready {
+            let restart = UNNotificationAction(identifier: "restart", title: "Restart Now", options: [])
+            categories[Self.update] = UNNotificationCategory(identifier: Self.update, actions: [restart], intentIdentifiers: [], options: [])
+            center.setNotificationCategories(Set(categories.values))
+            content.categoryIdentifier = Self.update
+        }
+        center.add(UNNotificationRequest(identifier: Self.update, content: content, trigger: nil)) { error in
+            if let error { log("notifications: could not post about \(version) (\(error))") }
+        }
+    }
+
+    private static let update = "update"
 
     /// Removes the call's notification (it was answered some other way).
     func withdraw(key: Int) {
@@ -149,6 +173,19 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
         let info = response.notification.request.content.userInfo
+        if info["kind"] as? String == Self.update {
+            let action = response.actionIdentifier
+            log("notifications: update: \(action)")
+            DispatchQueue.main.async {
+                if action == "restart" {
+                    self.onUpdate?(true)
+                } else if action == UNNotificationDefaultActionIdentifier {
+                    self.onUpdate?(false)
+                }
+                completionHandler()
+            }
+            return
+        }
         guard let key = info["key"] as? Int else { return completionHandler() }
         let kind = info["kind"] as? String
         let action = response.actionIdentifier

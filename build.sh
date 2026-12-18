@@ -11,7 +11,7 @@
 # Macs is made by release.sh.
 set -eu
 cd "$(dirname "$0")"
-VERSION=${VERSION:-0.1.1}
+VERSION=${VERSION:-0.1.2}
 APP="build/Agentic Context.app"
 
 swift build -c release
