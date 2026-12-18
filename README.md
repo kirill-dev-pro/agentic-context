@@ -41,8 +41,11 @@ agents later.
 [Agentic-Context-macOS.dmg](https://github.com/kirill-dev-pro/agentic-context/releases/latest/download/Agentic-Context-macOS.dmg)
 in the latest release is the app for macOS 15 or later on Apple Silicon, signed with a
 Developer ID and notarized: open it, drag Agentic Context into Applications and start it.
-Next to it, `Agentic-Context-Extension.zip` holds the browser extension (below), a folder
-to load unpacked.
+It asks for the microphone and system audio, then opens Settings, whose checklist shows
+what is left: the speech model to download, where titles and summaries are made, the
+browser extension. The extension (below) comes inside the app: Install… in Settings copies
+it to `~/Library/Application Support/Agentic Context/Extension` and opens the browser's
+extensions page; `Agentic-Context-Extension.zip` next to the disk image is the same folder.
 
 `./release.sh` makes both, in `build/release/`, signed with the first Developer ID
 Application certificate in the keychain; with `NOTARY_PROFILE=<profile>` (made once with
@@ -55,6 +58,19 @@ points at the newest.
 Needs macOS 15 or later on Apple Silicon and Xcode's command line tools. The speech model
 is chosen in the menu and downloaded then (0.5 to 3 GB), or a Whisper model MacWhisper has
 already downloaded is used.
+
+A model can also be downloaded by hand, for one the list does not have or a Mac where the
+download in the app does not work: Choose Model Folder… (the menu's Transcription Model, or
+Settings) takes a WhisperKit model's folder, or a folder with one inside, and uses it where
+it is (`modelFolder`). How to Get a Model by Hand… links the recommended one, Whisper
+large-v3 turbo, on Hugging Face, and copies the command that downloads its whole folder:
+
+```sh
+hf download argmaxinc/whisperkit-coreml --include 'openai_whisper-large-v3-v20240930/*' --local-dir ~/Downloads/whisperkit
+```
+
+(`hf` comes with `brew install huggingface-cli`.) Its tokenizer, a few MB, comes from Hugging
+Face on the first call unless `tokenizer.json` is in the folder too.
 
 ```sh
 ./build.sh        # build/Agentic Context.app, signed with your Apple Development certificate
@@ -111,7 +127,7 @@ and while it is the status line says how far along), Settings… (⌘,), Launch 
 | `ignoredApps` | dictation tools, voice assistants, recorders | bundle identifiers whose use of the microphone is not a call; edited from the menu |
 | `language` | `"auto"` | `auto` detects one language per call; or a Whisper code (`ru`, `en`) |
 | `transcriptionModel` | none | the speech model, set from the menu: `whisper-large-v3-turbo`, `whisper-large-v3`, `whisper-small`, `parakeet-v3`, `parakeet-ultra`, `parakeet-v2`; none: Whisper's turbo, or the Whisper model MacWhisper has |
-| `modelFolder` | none | a WhisperKit model folder, which wins over `transcriptionModel` |
+| `modelFolder` | none | a WhisperKit model folder, which wins over `transcriptionModel`; set by Choose Model Folder… |
 | `minimumCallSeconds` | `15` | shorter automatic recordings are thrown away |
 | `keepRawTracks` | `false` | keep `mic.caf` and `system.caf` beside `audio.m4a` |
 | `summarize` | `true` | title, summarize and file each call after its transcript |
@@ -230,8 +246,10 @@ more off); one screenshot per slide, 0.1-3 s after it changed; the share's end a
 call's end recorded. Not tried yet: another person (another name), several people talking
 at once, a long call.
 
-To install: Settings > Extensions > Load Unpacked, the `Extension` folder (or the folder in
-a release's `Agentic-Context-Extension.zip`). In Ardia it can
+To install: Install… in the app's Settings (it copies the extension out of the app and opens
+the browser's extensions page), then Developer mode and Load unpacked, that folder; or the
+`Extension` folder of this repository, or the folder in a release's
+`Agentic-Context-Extension.zip`. In Ardia it can
 be done from the shell too (and so can an update, which needs the uninstall first: Ardia's
 own `extensions.reload` leaves it switched off):
 

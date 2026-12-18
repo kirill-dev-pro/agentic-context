@@ -328,10 +328,7 @@ h2 .dim { color: var(--mute); }
 .way .fine { margin: 0; font-size: 14px; color: var(--mute); }
 .way .term + .fine { margin-top: 18px; }
 .way .fine code { font-size: 13px; color: var(--ink-soft); }
-.way a:not(.btn), .then a { text-underline-offset: 3px; }
-.then { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(24px, 4vw, 56px); margin-top: clamp(48px, 6vw, 72px); }
-.then h3 { margin: 0 0 8px; font-size: 19px; font-weight: 700; letter-spacing: -0.015em; }
-.then p { margin: 0; font-size: 15px; color: var(--ink-soft); }
+.way a:not(.btn) { text-underline-offset: 3px; }
 
 /* evening: the last screen and the footer */
 .evening { position: relative; overflow: hidden; isolation: isolate; color: #fffaf0; padding-top: clamp(88px, 12vw, 170px); }
@@ -375,6 +372,44 @@ h2 .dim { color: var(--mute); }
 }
 @keyframes lift { from { transform: translateY(48px); } }
 
+/* ---------- the first start, screen by screen: the app's own screens on a new Mac, on the
+   page's sky, with notes in the pencil of the header's note ---------- */
+.start { list-style: none; margin: clamp(48px, 6vw, 80px) 0 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(36px, 4vw, 56px) clamp(20px, 2.6vw, 36px); }
+.start > li { min-width: 0; }
+/* the three screens line up: each step's picture, title and words are rows of the list's grid */
+.start > li:not(.wide) { display: grid; grid-row: span 3; grid-template-rows: subgrid; row-gap: 0; }
+.start .wide { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); gap: clamp(20px, 2.6vw, 36px); align-items: start; }
+.start h3 { display: flex; align-items: baseline; gap: 12px; margin: 22px 0 8px; font-size: clamp(21px, 1.8vw, 25px); font-weight: 700; letter-spacing: -0.02em; line-height: 1.15; }
+.start h3 b { font-family: 'Caveat', 'Bradley Hand', cursive; font-variation-settings: normal; font-weight: 600; font-size: 1.5em; line-height: 0.8; color: var(--green); }
+.start p { margin: 0; max-width: 30rem; color: var(--ink-soft); font-size: 16px; }
+.start p kbd { font-family: inherit; }
+.sky {
+  position: relative; display: grid; place-items: center; margin: 0; padding: clamp(26px, 3vw, 40px) clamp(18px, 2.4vw, 32px);
+  min-height: clamp(250px, 23vw, 320px); border-radius: 22px; isolation: isolate;
+  background: url('img/fields.webp') 66% 8% / 330% auto no-repeat, #cfe3ef;
+  box-shadow: 0 30px 80px -34px rgb(40 60 80 / 0.45);
+}
+.wide .sky { min-height: 0; padding-block: clamp(28px, 3.4vw, 48px); }
+.shot { position: relative; width: 100%; }
+.shot > img { display: block; width: 100%; height: auto; filter: drop-shadow(0 18px 30px rgb(25 40 55 / 0.32)) drop-shadow(0 0 0.5px rgb(0 0 0 / 0.35)); }
+.shot.dialog { width: min(100%, 224px); }
+.shot.pair { width: min(100%, 290px); aspect-ratio: 300 / 265; }
+.shot.pair img { position: absolute; width: 66%; }
+.shot.pair .mic { right: 0; top: 0; transform: rotate(3deg); }
+.shot.pair .audio { left: 0; bottom: 0; transform: rotate(-2deg); }
+.shot.settings { width: 64%; }
+.shot.settings .say { font-size: clamp(18px, 1.5vw, 22px); }
+.wide .sky.settings-sky { place-items: start; }
+.shot.menu { width: min(70%, 300px); justify-self: end; margin-right: 2%; }
+/* the notes: an arrow in an SVG drawn in the screenshot's own pixels, and words beside it */
+.pen { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; color: #22303a; }
+.pen path { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.say {
+  position: absolute; z-index: 1; font-family: 'Caveat', 'Bradley Hand', cursive; font-variation-settings: normal; font-weight: 600;
+  font-size: clamp(19px, 1.7vw, 24px); line-height: 1; white-space: nowrap; color: #22303a; pointer-events: none;
+  text-shadow: 0 0 8px rgb(255 255 255 / 0.85), 0 0 2px rgb(255 255 255 / 0.9);
+}
+
 /* ---------- drawings in the margins ---------- */
 main > section { position: relative; isolation: isolate; overflow-x: clip; }
 .deco { position: absolute; z-index: -1; height: auto; pointer-events: none; user-select: none; }
@@ -409,7 +444,8 @@ main > section { position: relative; isolation: isolate; overflow-x: clip; }
 @media (max-width: 900px) {
   .top .wrap { grid-template-columns: 1fr auto; }
   .nav { display: none; }
-  .split, .agent, .steps, .facts, .ways, .then { grid-template-columns: minmax(0, 1fr); }
+  .split, .agent, .steps, .facts, .ways, .start, .start .wide { grid-template-columns: minmax(0, 1fr); }
+  .start .wide { grid-column: auto; }
   /* the notes window under the Finder, still over its last rows */
   .screens .finder { grid-column: 1 / -1; }
   .screens .pad { grid-column: 2 / -1; grid-row: 2; margin-top: -64px; }
@@ -447,6 +483,9 @@ main > section { position: relative; isolation: isolate; overflow-x: clip; }
   .star-note { right: 26px; top: 44px; font-size: 21px; }
   .star-note svg { width: 46px; height: 42px; }
   .cloud-c, .cloud-d { display: none; }
+  .shot.settings { width: 100%; }
+  .shot.settings .pen, .shot.settings .say, .shot.menu .pen, .shot.menu .say { display: none; }
+  .shot.menu { justify-self: center; margin-right: 0; width: min(100%, 290px); }
 }
 </style>
 </head>
@@ -725,11 +764,11 @@ main > section { position: relative; isolation: isolate; overflow-x: clip; }
       <div class="ways">
         <article class="way sheet reveal" aria-labelledby="download-title">
           <h3 id="download-title">Download</h3>
-          <p class="meta">Version 0.1.0 · 3.7 MB disk image</p>
+          <p class="meta">Version 0.1.1 · 4.5 MB disk image</p>
           <ol>
             <li>Open the disk image and drag Agentic Context into Applications.</li>
-            <li>Start it. A waveform appears in the menu bar: that is the app.</li>
-            <li>Allow the microphone, system audio recording and notifications when macOS asks. Settings (⌘,) shows a green mark for every part that is ready.</li>
+            <li>Start it, and allow the microphone and system audio recording when macOS asks.</li>
+            <li>Settings opens with a checklist of what is left. <a href="#start">Every screen, below.</a></li>
           </ol>
           <div class="go">
             <a class="btn ink" href="https://github.com/kirill-dev-pro/agentic-context/releases/latest/download/Agentic-Context-macOS.dmg"><svg class="down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v12"/><path d="M6.5 11 12 16.5 17.5 11"/><path d="M5 20h14"/></svg>Download for Mac</a>
@@ -750,20 +789,87 @@ main > section { position: relative; isolation: isolate; overflow-x: clip; }
           </div>
         </article>
       </div>
-      <div class="then">
-        <div class="reveal">
-          <h3>A speech model</h3>
-          <p>Picked in the menu and downloaded once, 0.5 to 3 GB: Whisper or Parakeet. A Whisper model MacWhisper has already downloaded is found by itself.</p>
-        </div>
-        <div class="reveal">
-          <h3>A model for titles and projects</h3>
-          <p>One on your Mac (oMLX, LM Studio, Ollama, Apple Intelligence) or an OpenRouter key, set in Settings.</p>
-        </div>
-        <div class="reveal">
-          <h3>Names in Meet, Teams and Telemost</h3>
-          <p>The <a href="https://github.com/kirill-dev-pro/agentic-context/releases/latest/download/Agentic-Context-Extension.zip">browser extension</a>: unzip it and load the folder in Chrome, Arc, Brave or Edge, under Extensions › Developer mode › Load unpacked.</p>
-        </div>
-      </div>
+    </div>
+  </section>
+
+  <section id="start" aria-labelledby="start-title">
+    <div class="wrap">
+      <h2 id="start-title" class="reveal">From the download <em>to the first&nbsp;call.</em></h2>
+      <p class="intro reveal">A few minutes, most of them the speech model’s download. These are the app’s own screens on a new Mac.</p>
+      <ol class="start">
+        <li class="reveal">
+          <figure class="sky">
+            <div class="shot">
+              <img src="img/start-dmg.webp" width="1120" height="760" loading="lazy" alt="The disk image’s window: Agentic Context on the left, the Applications folder on the right">
+              <svg class="pen" viewBox="0 0 1120 760" aria-hidden="true"><g filter="url(#pencil)">
+                <path d="M300 300C390 180 690 170 800 290"/><path d="M760 262l44 32-6-52"/>
+              </g></svg>
+              <span class="say" style="left: 38%; top: 15%; transform: rotate(-3deg)">drag it here</span>
+            </div>
+          </figure>
+          <h3><b>1</b> Drag it into Applications</h3>
+          <p>Open the disk image from your Downloads and drop the app on the folder next to it.</p>
+        </li>
+        <li class="reveal">
+          <figure class="sky">
+            <div class="shot dialog">
+              <img src="img/start-open.webp" width="520" height="518" loading="lazy" alt="macOS asks: Agentic Context is an app downloaded from the Internet. Are you sure you want to open it? Apple checked it for malicious software and none was detected. Cancel, Open">
+              <svg class="pen" viewBox="0 0 520 518" aria-hidden="true"><g filter="url(#pencil)">
+                <path d="M610 330C640 400 560 470 500 462"/><path d="M528 440l-30 22 34 18"/>
+              </g></svg>
+              <span class="say" style="left: 96%; top: 52%; transform: rotate(-4deg)">Open</span>
+            </div>
+          </figure>
+          <h3><b>2</b> Open it</h3>
+          <p>From Applications. macOS asks once, since it came from the internet: Apple has checked it.</p>
+        </li>
+        <li class="reveal">
+          <figure class="sky">
+            <div class="shot pair">
+              <img class="mic" src="img/start-mic.webp" width="519" height="465" loading="lazy" alt="macOS asks: Agentic Context would like to access the Microphone. Don’t Allow, Allow">
+              <img class="audio" src="img/start-audio.webp" width="519" height="529" loading="lazy" alt="macOS asks: Agentic Context would like access to record your system audio. Don’t Allow, Allow">
+              <svg class="pen" viewBox="0 0 300 265" aria-hidden="true"><g filter="url(#pencil)">
+                <path d="M262 214C276 196 270 176 256 162"/><path d="M250 176l5-15 13 8"/>
+                <path d="M226 236C204 246 180 248 166 242"/><path d="M178 232l-13 10 15 6"/>
+              </g></svg>
+              <span class="say" style="left: 73%; top: 82%; transform: rotate(-5deg)">Allow, both</span>
+            </div>
+          </figure>
+          <h3><b>3</b> Allow both</h3>
+          <p>The microphone is your side of a call, the system audio the others’. Nothing is recorded until a call starts.</p>
+        </li>
+        <li class="wide reveal">
+          <figure class="sky settings-sky">
+            <div class="shot settings">
+              <img src="img/start-settings.webp" width="1200" height="1095" loading="lazy" alt="The app’s Settings: a checklist with the microphone, system audio and notifications allowed, and Download for the speech model, Get a Key for titles and summaries, Install for the browser extension, Turn On for launch at login">
+              <svg class="pen" viewBox="0 0 1200 1095" aria-hidden="true"><g filter="url(#pencil)">
+                <path d="M1290 560C1250 560 1200 580 1168 594"/><path d="M1192 572l-26 22 34 8"/>
+                <path d="M1290 690C1250 690 1205 700 1168 700"/><path d="M1192 680l-26 20 32 14"/>
+                <path d="M1290 820C1250 816 1205 810 1168 806"/><path d="M1194 788l-28 18 30 16"/>
+                <path d="M1290 1010C1250 1010 1205 1012 1168 1012"/><path d="M1194 994l-28 18 30 14"/>
+              </g></svg>
+              <span class="say" style="left: 109%; top: 51%">a speech model, once</span>
+              <span class="say" style="left: 109%; top: 62.8%">or Apple’s, or your own</span>
+              <span class="say" style="left: 109%; top: 74.6%">names in Meet, Teams</span>
+              <span class="say" style="left: 109%; top: 92%">starts with your Mac</span>
+            </div>
+          </figure>
+          <div>
+            <h3><b>4</b> Finish the checklist</h3>
+            <p>Settings opens by itself, and marks green what is ready. Left to do: download a speech model, choose where titles and summaries are made, add the browser extension, and let it start with your Mac.</p>
+            <figure class="sky" style="margin-top: 28px; min-height: 0">
+              <div class="shot menu">
+                <img src="img/start-menu.webp" width="716" height="800" loading="lazy" alt="The app’s menu under its waveform in the menu bar: Waiting for a call, Set Up Titles and Summaries, Start Recording, Recent Calls, Record Calls Automatically, Settings">
+                <svg class="pen" viewBox="0 0 716 800" aria-hidden="true"><g filter="url(#pencil)">
+                  <path d="M-150 150C-120 70 0 30 92 30"/><path d="M66 10l28 20-26 22"/>
+                </g></svg>
+                <span class="say" style="left: -66%; top: 21%; transform: rotate(-6deg)">then it<br>waits here</span>
+              </div>
+            </figure>
+            <p style="margin-top: 22px">A call in any app is recorded on its own, and the waveform turns red while it is.</p>
+          </div>
+        </li>
+      </ol>
     </div>
   </section>
 </main>
