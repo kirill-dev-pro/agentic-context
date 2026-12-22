@@ -765,11 +765,11 @@ main > section { position: relative; isolation: isolate; overflow-x: clip; }
       <div class="ways">
         <article class="way sheet reveal" aria-labelledby="download-title">
           <h3 id="download-title">Download</h3>
-          <p class="meta" id="release">Version 0.1.2 · 4.2 MB disk image</p>
+          <p class="meta" id="release">Version 0.1.3 · 4.4 MB disk image</p>
           <ol>
             <li>Open the disk image and drag Agentic Context into Applications.</li>
-            <li>Start it, and allow the microphone and system audio recording when macOS asks.</li>
-            <li><span>Settings opens with a checklist of what is left. <a href="#start">Every screen, below.</a></span></li>
+            <li>Start it: a window goes through the setup, step by step.</li>
+            <li><span>Allow the microphone and system audio, and choose a speech model. <a href="#start">Every screen, below.</a></span></li>
           </ol>
           <div class="go">
             <a class="btn ink" href="https://github.com/kirill-dev-pro/agentic-context/releases/latest/download/Agentic-Context-macOS.dmg"><svg class="down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v12"/><path d="M6.5 11 12 16.5 17.5 11"/><path d="M5 20h14"/></svg>Download for Mac</a>
@@ -837,27 +837,23 @@ main > section { position: relative; isolation: isolate; overflow-x: clip; }
             </div>
           </figure>
           <h3><b>3</b> Allow both</h3>
-          <p>The microphone is your side of a call, the system audio the others’. Nothing is recorded until a call starts.</p>
+          <p>The setup asks for them one at a time: the microphone is your side of a call, the system audio the others’. Nothing is recorded until a call starts.</p>
         </li>
         <li class="wide reveal">
           <figure class="sky settings-sky">
             <div class="shot settings">
-              <img src="img/start-settings.webp" width="1200" height="1095" loading="lazy" alt="The app’s Settings: a checklist with the microphone, system audio and notifications allowed, and Download for the speech model, Get a Key for titles and summaries, Install for the browser extension, Turn On for launch at login">
-              <svg class="pen" viewBox="0 0 1200 1095" aria-hidden="true"><g filter="url(#pencil)">
-                <path d="M1290 560C1250 560 1200 580 1168 594"/><path d="M1192 572l-26 22 34 8"/>
-                <path d="M1290 690C1250 690 1205 700 1168 700"/><path d="M1192 680l-26 20 32 14"/>
-                <path d="M1290 820C1250 816 1205 810 1168 806"/><path d="M1194 788l-28 18 30 16"/>
-                <path d="M1290 1010C1250 1010 1205 1012 1168 1012"/><path d="M1194 994l-28 18 30 14"/>
+              <img src="img/start-setup.webp" width="1200" height="960" loading="lazy" alt="The setup’s window. On the left its steps: Welcome and Permissions done, Speech model, Summaries, Browser, Start. On the right, Choose a speech model: Whisper large-v3 turbo, recommended, and five more, with Not Now and Download and Continue">
+              <svg class="pen" viewBox="0 0 1200 960" aria-hidden="true"><g filter="url(#pencil)">
+                <path d="M1290 300C1250 300 1205 280 1168 264"/><path d="M1196 252l-28 12 22 24"/>
+                <path d="M1290 850C1250 852 1205 880 1168 902"/><path d="M1180 876l-12 26 32 4"/>
               </g></svg>
-              <span class="say" style="left: 109%; top: 51%">a speech model, once</span>
-              <span class="say" style="left: 109%; top: 62.8%">or Apple’s, or your own</span>
-              <span class="say" style="left: 109%; top: 74.6%">names in Meet, Teams</span>
-              <span class="say" style="left: 109%; top: 92%">starts with your Mac</span>
+              <span class="say" style="left: 109%; top: 29.5%">start with this one</span>
+              <span class="say" style="left: 109%; top: 86.5%">it downloads<br>while you go on</span>
             </div>
           </figure>
           <div>
-            <h3><b>4</b> Finish the checklist</h3>
-            <p>Settings opens by itself, and marks green what is ready. Left to do: download a speech model, choose where titles and summaries are made, add the browser extension, and let it start with your Mac.</p>
+            <h3><b>4</b> Go through the steps</h3>
+            <p>Download a speech model, choose where titles and summaries are made, add the browser extension for names in Meet and Teams, and let it start with your Mac. Any step can wait: Settings has them all.</p>
             <figure class="sky" style="margin-top: 28px; min-height: 0">
               <div class="shot menu">
                 <img src="img/start-menu.webp" width="716" height="868" loading="lazy" alt="The app’s menu under its waveform in the menu bar: Waiting for a call, Set Up Titles and Summaries, Start Recording, Recent Calls, Record Calls Automatically, Settings, Check for Updates">
