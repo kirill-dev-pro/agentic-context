@@ -12,7 +12,7 @@
 # The app updates itself from the latest release's Agentic-Context-macOS.dmg (Updater.swift),
 # found by that name: renamed, every copy out there stops updating.
 #
-#   ./release.sh                                    VERSION=0.1.2 by default
+#   ./release.sh                                    VERSION=0.1.3 by default
 #   NOTARY_PROFILE=agentic-context ./release.sh     also notarize the app and the dmg, and staple
 #
 # The notary profile is made once, and kept in the login keychain:
@@ -24,7 +24,7 @@
 # Publish: gh release create v$VERSION build/release/* --title "Agentic Context $VERSION"
 set -eu
 cd "$(dirname "$0")"
-export VERSION=${VERSION:-0.1.2}
+export VERSION=${VERSION:-0.1.3}
 if [ -z "${SIGN_ID:-}" ]; then
 	SIGN_ID=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)
 	[ -n "$SIGN_ID" ] || { echo "release.sh: no Developer ID Application certificate in the keychain" >&2; exit 1; }

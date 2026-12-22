@@ -28,16 +28,23 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     /// system keeps only the set given last, so all are given every time.
     private var categories: [String: UNNotificationCategory] = [:]
 
-    /// Whether macOS shows them (nil: not known yet). When it does not, the menu says so.
+    /// Whether macOS shows them (nil: not known yet, or never asked). When it does not, the menu says so.
     private(set) var allowed: Bool?
 
-    func start() {
+    /// `ask`: not at the first start, whose setup asks when its step comes.
+    func start(ask: Bool) {
         center.delegate = self
         // about a version this launch may already be, or that is looked for again
         center.removeDeliveredNotifications(withIdentifiers: [Self.update])
+        if ask { request() } else { refresh() }
+    }
+
+    /// macOS asks the user (once; after an answer it only says it).
+    func request(_ done: (() -> Void)? = nil) {
         center.requestAuthorization(options: [.alert, .sound]) { granted, error in
             log("notifications: \(granted ? "allowed" : "not allowed")\(error.map { " (\($0))" } ?? "")")
             self.refresh()
+            if let done { DispatchQueue.main.async(execute: done) }
         }
     }
 
@@ -45,7 +52,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     /// System Settings at any time).
     func refresh() {
         center.getNotificationSettings { settings in
-            let allowed = [.authorized, .provisional].contains(settings.authorizationStatus)
+            let allowed = settings.authorizationStatus == .notDetermined ? nil
+                : [.authorized, .provisional].contains(settings.authorizationStatus)
             DispatchQueue.main.async { self.allowed = allowed }
         }
     }

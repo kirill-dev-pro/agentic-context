@@ -160,7 +160,7 @@ enum SystemAudioPermission {
 
     /// macOS asks the user (once; after an answer it only says it): the answer, or nil when
     /// it cannot be asked this way.
-    static func request(_ done: @escaping (Bool?) -> Void) {
+    static func request(_ done: @escaping @Sendable (Bool?) -> Void) {
         guard let tcc, let symbol = dlsym(tcc, "TCCAccessRequest") else { return done(nil) }
         unsafeBitCast(symbol, to: Request.self)(service, nil) { granted in
             known.value = granted ? .allowed : .denied

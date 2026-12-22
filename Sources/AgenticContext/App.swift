@@ -18,6 +18,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let notifier = Notifier()
     private let updater = Updater()
     private var settingsWindow: SettingsWindow?
+    private var setupWindow: SetupWindow?
     private var statusItem: NSStatusItem!
 
     private var recording: Recording?
@@ -57,7 +58,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             if restart { self.updater.install() } else { self.updater.offer() }
         }
-        notifier.start()
+        notifier.start(ask: settings.setupDone)
     }
 
     /// A menu bar app shows no menu bar, but ⌘C, ⌘V and the rest come from it: without an Edit
@@ -117,12 +118,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         detector.onChange = { [weak self] in self?.evaluate() }
         detector.start()
         startUpdates()
-        if settings.permissionsPrimed {
-            log("permissions: microphone \(Self.microphoneStatus()), system audio \(SystemAudioPermission.status)")
-            evaluate()
-        } else {
-            askPermissions()
-        }
+        log("permissions: microphone \(Self.microphoneStatus()), system audio \(SystemAudioPermission.status)")
+        evaluate()
+        // a menu bar app shows nothing else at its first start
+        if !settings.setupDone { MainActor.assumeIsolated { openSetup() } }
     }
 
     /// Started from the disk image (or, quarantined, from where macOS runs it read-only): the
@@ -165,10 +164,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return true
     }
 
-    /// Opening the app again (Finder, Spotlight, Launchpad) while it runs shows the settings:
+    /// Opening the app again (Finder, Spotlight, Launchpad) while it runs shows the settings
+    /// (or the setup, until it is done):
     /// it has no window of its own, so it would seem not to start.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        openSettings()
+        if settings.setupDone { openSettings() } else { openSetup() }
         return false
     }
 
@@ -208,28 +208,29 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// The first launch: macOS asks for the microphone, then, when a tap starts, for System
-    /// Audio Recording. Asking now keeps the questions out of the first real call.
-    private func askPermissions() {
-        // a menu bar app shows nothing else: the checklist says what is set up and what is
-        // still to do (the speech model, summaries, the extension). Opened first, it is what
-        // macOS comes back to after its questions, not the window the app was opened from.
-        openSettings()
-        AVCaptureDevice.requestAccess(for: .audio) { granted in
-            log("permissions: microphone \(granted ? "allowed" : "denied")")
-            SystemAudioPermission.request { allowed in
-                DispatchQueue.main.async {
-                    guard let allowed else { return self.primeWithTap() }
-                    log("permissions: system audio \(allowed ? "allowed" : "denied")")
-                    self.settings.permissionsPrimed = true
-                    self.settings.save()
-                    self.evaluate()
-                    // macOS gives the focus back to the app it was opened from as its question
-                    // closes: then the checklist comes forward again, with both answers
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.openSettings() }
-                }
+    /// A question macOS asks gives the focus back to the app that had it before: the window it
+    /// was asked from comes forward again.
+    private func asked() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            MainActor.assumeIsolated {
+                if self.setupWindow?.isOpen == true { self.openSetup() }
+                else if self.settingsWindow?.isOpen == true { self.openSettings() }
             }
         }
+    }
+
+    /// The setup's own questions come first: a call that starts before they are answered is not
+    /// recorded, or macOS would ask in the middle of it.
+    private var setupHasQuestions: Bool {
+        !settings.setupDone && (AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined
+            || SystemAudioPermission.status == .notAsked)
+    }
+
+    private func systemAudioAsked() {
+        settings.permissionsPrimed = true
+        settings.save()
+        asked()
+        evaluate()
     }
 
     /// Without TCC's request: a tap makes macOS ask for the system audio.
@@ -242,9 +243,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
             tap.stop()
-            self.settings.permissionsPrimed = true
-            self.settings.save()
-            self.evaluate()
+            self.systemAudioAsked()
         }
     }
 
@@ -265,7 +264,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Looks at who has the microphone and starts, keeps or ends the recording. Called
     /// when Core Audio reports a change, and every few seconds while recording.
     private func evaluate() {
-        guard selfTestSeconds == nil else { return }
+        guard selfTestSeconds == nil, recording != nil || !setupHasQuestions else { return }
         let everyone = detector.micUsers()
         let users = everyone.filter { !isIgnored($0) }
         for user in users where !seenApps.contains(user.app) { seenApps.append(user.app) }
@@ -543,7 +542,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusLine = status
 
         // what is missing, one item each: what to do, and under it what it costs meanwhile
-        if settings.summarize, settings.summaryProvider == .openrouter, OpenRouter.apiKey == nil {
+        if !settings.setupDone {
+            let setUp = item("Finish Setting Up…", #selector(openSetup))
+            setUp.image = NSImage(systemSymbolName: "checklist", accessibilityDescription: nil)
+            menu.addItem(setUp)
+        }
+        if settings.setupDone, settings.summarize, settings.summaryProvider == .openrouter, OpenRouter.apiKey == nil {
             let setUp = item("Set Up Titles and Summaries…", #selector(openSettings))
             setUp.subtitle = "No OpenRouter key: calls are not summarized"
             // its own symbol: macOS would give it Settings' gear, as if Settings were there twice
@@ -929,12 +933,20 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// The first start's steps; after a restart in the middle (macOS offers one with a
+    /// permission) at the permissions, where it was.
+    @objc func openSetup() {
+        MainActor.assumeIsolated {
+            if setupWindow == nil { setupWindow = SetupWindow() }
+            let begun = !settings.setupDone && AVCaptureDevice.authorizationStatus(for: .audio) != .notDetermined
+            setupWindow?.show(host: self, step: begun ? .permissions : .welcome)
+        }
+    }
+
     /// Asks, if macOS has not asked yet; else its Privacy settings, where it is turned on.
     @objc private func allowSystemAudio() {
         if SystemAudioPermission.status == .notAsked {
-            SystemAudioPermission.request { granted in
-                if let granted { log("permissions: system audio \(granted ? "allowed" : "denied")") }
-            }
+            MainActor.assumeIsolated { askSystemAudio() }
         } else {
             NSWorkspace.shared.open(SystemAudioPermission.settingsURL)
         }
@@ -1036,6 +1048,40 @@ extension AppController: SettingsHost {
     var notificationsAllowed: Bool? { notifier.allowed }
 
     var updateLine: Check { updater.settingsLine }
+
+    func askMicrophone() {
+        // (the answer comes on a thread of its own)
+        AVCaptureDevice.requestAccess(for: .audio) { @Sendable granted in
+            log("permissions: microphone \(granted ? "allowed" : "denied")")
+            DispatchQueue.main.async {
+                self.asked()
+                self.evaluate()
+            }
+        }
+    }
+
+    func askSystemAudio() {
+        SystemAudioPermission.request { allowed in
+            DispatchQueue.main.async {
+                guard let allowed else { return self.primeWithTap() }
+                log("permissions: system audio \(allowed ? "allowed" : "denied")")
+                self.systemAudioAsked()
+            }
+        }
+    }
+
+    func askNotifications() {
+        notifier.request { [weak self] in self?.asked() }
+    }
+
+    func setupEnded() {
+        guard !settings.setupDone else { return }
+        settings.setupDone = true
+        settings.permissionsPrimed = true
+        settings.save()
+        log("setup: done")
+        evaluate()
+    }
 
     /// A change in the settings window: saved, and acted on.
     func apply(_ new: Settings) {

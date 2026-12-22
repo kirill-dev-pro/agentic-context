@@ -86,8 +86,10 @@ struct Settings: Codable, Equatable {
     var minimumCallSeconds = 15.0
     /// Keep mic.caf and system.caf beside audio.m4a.
     var keepRawTracks = false
-    /// The permission prompts were shown once.
+    /// macOS has asked about the system audio, or the setup is over.
     var permissionsPrimed = false
+    /// The first start's steps (SetupWindow) were gone through, or closed.
+    var setupDone = false
     /// Look for new versions on GitHub by itself (Updater).
     var checkForUpdates = true
 
@@ -136,6 +138,8 @@ struct Settings: Codable, Equatable {
         minimumCallSeconds = try values.decodeIfPresent(Double.self, forKey: .minimumCallSeconds) ?? defaults.minimumCallSeconds
         keepRawTracks = try values.decodeIfPresent(Bool.self, forKey: .keepRawTracks) ?? defaults.keepRawTracks
         permissionsPrimed = try values.decodeIfPresent(Bool.self, forKey: .permissionsPrimed) ?? defaults.permissionsPrimed
+        // an app set up before there was a setup is not asked to do it again
+        setupDone = try values.decodeIfPresent(Bool.self, forKey: .setupDone) ?? permissionsPrimed
         checkForUpdates = try values.decodeIfPresent(Bool.self, forKey: .checkForUpdates) ?? defaults.checkForUpdates
         summarize = try values.decodeIfPresent(Bool.self, forKey: .summarize) ?? defaults.summarize
         projectsFolder = try values.decodeIfPresent(String.self, forKey: .projectsFolder)

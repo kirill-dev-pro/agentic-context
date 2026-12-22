@@ -41,9 +41,11 @@ agents later.
 [Agentic-Context-macOS.dmg](https://github.com/kirill-dev-pro/agentic-context/releases/latest/download/Agentic-Context-macOS.dmg)
 in the latest release is the app for macOS 15 or later on Apple Silicon, signed with a
 Developer ID and notarized: open it, drag Agentic Context into Applications and start it.
-It asks for the microphone and system audio, then opens Settings, whose checklist shows
-what is left: the speech model to download, where titles and summaries are made, the
-browser extension. The extension (below) comes inside the app: Install… in Settings copies
+The first start is a window with six steps: what the app does, the permissions (macOS asks
+when you click Allow…), the speech model to download, where titles and summaries are made,
+the browser extension, and starting with the Mac. Any step can wait: the last one lists what
+is missing, and Settings has all of it (Step by Step… there opens the steps again). The
+extension (below) comes inside the app: Install… copies
 it to `~/Library/Application Support/Agentic Context/Extension` and opens the browser's
 extensions page; `Agentic-Context-Extension.zip` next to the disk image is the same folder.
 
@@ -99,7 +101,7 @@ recording, launch at login) and a button for what is not, then the choices: reco
 the speech model and its language, the summaries' model, key and language. Calls that
 could not be summarized are summarized again when the model changes.
 
-On the first launch macOS asks for three permissions: **Microphone**, **System Audio
+In the first start's Permissions step macOS asks for three permissions: **Microphone**, **System Audio
 Recording** (Privacy & Security > Screen & System Audio Recording) and **Notifications**.
 The first two are tied to the app's signature, which is why `build.sh` signs with a
 certificate and not ad hoc. The notifications are alerts (they stay until answered);
@@ -143,6 +145,7 @@ and while it is the status line says how far along), Settings… (⌘,), Launch 
 | `modelFolder` | none | a WhisperKit model folder, which wins over `transcriptionModel`; set by Choose Model Folder… |
 | `minimumCallSeconds` | `15` | shorter automatic recordings are thrown away |
 | `keepRawTracks` | `false` | keep `mic.caf` and `system.caf` beside `audio.m4a` |
+| `setupDone` | `false` | the first start's steps were gone through, or closed; `false` opens them at the next launch |
 | `checkForUpdates` | `true` | look for new versions on GitHub by itself (Settings › Updates) |
 | `summarize` | `true` | title, summarize and file each call after its transcript |
 | `projectsFolder` | none | the projects' folder; without it `Projects/` here |
@@ -358,6 +361,7 @@ everything the app keeps, so tests never touch the real calls; pass it with `ope
 | `--hold-mic N` | read the microphone for N seconds: a second copy of the app standing in for a calling app |
 | `--tap-test` | read the system audio tap for three seconds in each of its two modes |
 | `--menu` | print the menu as text |
+| `--setup-snapshot FOLDER [--dark]` | the first start's steps as PNGs, without showing a window |
 
 An end-to-end check of the automatic path:
 

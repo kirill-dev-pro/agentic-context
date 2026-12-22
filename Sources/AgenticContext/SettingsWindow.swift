@@ -13,6 +13,13 @@ protocol SettingsHost: AnyObject {
     var updateLine: Check { get }
     /// Summarizes again the calls that could not be summarized; how many there were.
     func summarizeFailed() -> Int
+    /// macOS's questions; after an answer the window they were asked from comes forward again.
+    func askMicrophone()
+    func askSystemAudio()
+    func askNotifications()
+    /// The first start's steps, one at a time (SetupWindow), and what follows when it closes.
+    func openSetup()
+    func setupEnded()
 }
 
 /// One line of the checklist: is this part ready for a call?
@@ -33,6 +40,8 @@ final class SettingsModel: ObservableObject {
     @Published var localServerName = ""
     @Published var failedSummaries = 0
     @Published var update: Check?
+    /// Why the last model asked for here could not be downloaded.
+    @Published var downloadError: String?
     @Published var hasOpenRouterKey = OpenRouter.apiKey != nil
     @Published var hasLocalKey = Keychain.read(account: LocalServer.keychainAccount) != nil
 
@@ -46,13 +55,44 @@ final class SettingsModel: ObservableObject {
 
     /// A change from the window: saved, and the app acts on it.
     func update(_ change: (inout Settings) -> Void) {
-        var next = settings
+        // from the app's own, not this window's copy: that one is as old as the last refresh
+        let current = host?.currentSettings ?? settings
+        var next = current
         change(&next)
-        guard next != settings else { return }
+        guard next != current else { return }
         settings = next
         host?.apply(next)
         Task { await refresh() }
     }
+
+    /// Calls are transcribed with this model from now on.
+    func choose(_ speech: SpeechModel) {
+        update {
+            $0.transcriptionModel = speech.id
+            $0.modelFolder = nil
+        }
+    }
+
+    /// The same for a model that is not on this Mac yet.
+    func download(_ speech: SpeechModel) {
+        downloadError = nil
+        choose(speech)
+        Task {
+            do { try await ModelDownloads.shared.ensure(speech) } catch { downloadError = error.localizedDescription }
+            await refresh()
+        }
+    }
+
+    func setLaunchAtLogin(_ on: Bool) {
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            log("app: launch at login could not be changed (\(error))")
+        }
+        Task { await refresh() }
+    }
+
+    func openSetup() { host?.openSetup() }
 
     /// Calls are recorded whole: both sides, and transcribed (a model being downloaded will
     /// be there when one ends).
@@ -95,7 +135,7 @@ final class SettingsModel: ObservableObject {
             return Check(id: "microphone", title: "Microphone", detail: "Allowed", state: .ready)
         case .notDetermined:
             return Check(id: "microphone", title: "Microphone", detail: "Not asked yet", state: .waiting,
-                         action: ("Allow…", { AVCaptureDevice.requestAccess(for: .audio) { _ in } }))
+                         action: ("Allow…", { [weak self] in self?.host?.askMicrophone() }))
         default:
             return Check(id: "microphone", title: "Microphone", detail: "Denied: your side of calls is not recorded", state: .problem,
                          action: ("Open Privacy Settings", { Self.open("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") }))
@@ -118,9 +158,7 @@ final class SettingsModel: ObservableObject {
                          state: .problem, action: open)
         case .notAsked:
             return Check(id: "system", title: title, detail: "Not allowed yet: only your side of calls would be recorded", state: .problem,
-                         action: ("Allow…", { [weak self] in
-                             SystemAudioPermission.request { _ in Task { @MainActor in await self?.refresh() } }
-                         }))
+                         action: ("Allow…", { [weak self] in self?.host?.askSystemAudio() }))
             // (a tap asks too: the first call would)
         case .unknown:
             break
@@ -128,7 +166,8 @@ final class SettingsModel: ObservableObject {
         // macOS did not say: the last call does
         guard let last else {
             let detail = settings.permissionsPrimed ? "macOS asked at the first start; the first call shows it is heard" : "macOS asks on the first call"
-            return Check(id: "system", title: title, detail: detail, state: .waiting)
+            return Check(id: "system", title: title, detail: detail, state: .waiting,
+                         action: settings.permissionsPrimed ? nil : ("Allow…", { [weak self] in self?.host?.askSystemAudio() }))
         }
         if (last.meta.systemPeak ?? 0) > 0 {
             return Check(id: "system", title: title, detail: "Heard in the last call, \(Self.relative(last.meta.started))", state: .ready)
@@ -146,7 +185,8 @@ final class SettingsModel: ObservableObject {
             return Check(id: "notifications", title: "Notifications", detail: "Off: questions wait in the menu", state: .problem,
                          action: ("Open Notification Settings", { NSWorkspace.shared.open(Notifier.settingsURL) }))
         case nil:
-            return Check(id: "notifications", title: "Notifications", detail: "Not asked yet", state: .waiting)
+            return Check(id: "notifications", title: "Notifications", detail: "Not asked yet", state: .waiting,
+                         action: ("Allow…", { [weak self] in self?.host?.askNotifications() }))
         }
     }
 
@@ -213,10 +253,7 @@ final class SettingsModel: ObservableObject {
         SMAppService.mainApp.status == .enabled
             ? Check(id: "login", title: "Launch at login", detail: "On", state: .ready)
             : Check(id: "login", title: "Launch at login", detail: "Off: no calls are recorded until the app is started", state: .waiting,
-                    action: ("Turn On", { [weak self] in
-                        try? SMAppService.mainApp.register()
-                        Task { await self?.refresh() }
-                    }))
+                    action: ("Turn On", { [weak self] in self?.setLaunchAtLogin(true) }))
     }
 
     private static func open(_ address: String) {
@@ -381,6 +418,8 @@ struct SettingsView: View {
                 Text(model.ready ? "Calls are recorded, transcribed and filed on their own." : "See what is missing below.")
                     .foregroundStyle(.secondary)
             }
+            Spacer()
+            Button("Step by Step…") { model.openSetup() }
         }
         .padding(.vertical, 6)
     }
@@ -473,6 +512,8 @@ struct SettingsView: View {
 @MainActor
 final class SettingsWindow: NSObject, NSWindowDelegate {
     private var window: NSWindow?
+
+    var isOpen: Bool { window != nil }
 
     func show(host: SettingsHost) {
         if window == nil {

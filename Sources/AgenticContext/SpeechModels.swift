@@ -176,9 +176,12 @@ final class ModelProgress: @unchecked Sendable {
         }
     }
 
-    func isDownloading(_ model: SpeechModel) -> Bool {
-        lock.withLock { fractions[model.id] != nil }
+    /// 0...1 while the model is being downloaded, else nil.
+    func fraction(_ model: SpeechModel) -> Double? {
+        lock.withLock { fractions[model.id]?.fraction }
     }
+
+    func isDownloading(_ model: SpeechModel) -> Bool { fraction(model) != nil }
 }
 
 // MARK: Engines

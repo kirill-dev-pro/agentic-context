@@ -17,6 +17,7 @@ import SwiftUI
 //   Agentic Context --hold-mic N       read the microphone for N seconds, as a calling app would (tests)
 //   Agentic Context --menu             print the menu as text (tests)
 //   Agentic Context --settings-snapshot FILE   the settings window as a PNG, never shown (tests)
+//   Agentic Context --setup-snapshot FOLDER [--dark]   the setup's steps as PNGs, never shown (tests)
 //   Agentic Context --system-audio-permission  allowed, denied, notAsked or unknown (the app asks it)
 //   Agentic Context chrome-extension://…/   started by a browser: the extension's host (BrowserBridge)
 
@@ -241,6 +242,33 @@ if let index = arguments.firstIndex(of: "--settings-snapshot"), index + 1 < argu
             try? bitmap.representation(using: .png, properties: [:])?.write(to: file)
             exit(0)
         }
+    }
+    app.run()
+}
+
+if let index = arguments.firstIndex(of: "--setup-snapshot"), index + 1 < arguments.count {
+    // the first start's window at each of its steps, drawn as the settings above
+    app.setActivationPolicy(.prohibited)
+    Keychain.disabled = true
+    let folder = URL(fileURLWithPath: arguments[index + 1], isDirectory: true)
+    app.appearance = NSAppearance(named: arguments.contains("--dark") ? .darkAqua : .aqua)
+    // (the bare binary has no icon of its own)
+    if let icon = NSImage(contentsOfFile: "Resources/AppIcon.icns") { app.applicationIconImage = icon }
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    Task { @MainActor in
+        for step in SetupStep.allCases {
+            let model = SettingsModel(host: controller)
+            let view = NSHostingView(rootView: SetupView(model: model, step: step) {}.background(Color(nsColor: .windowBackgroundColor)))
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 580), styleMask: [.titled], backing: .buffered, defer: false)
+            window.contentView = view
+            await model.refresh()
+            try? await Task.sleep(for: .milliseconds(700))
+            view.layoutSubtreeIfNeeded()
+            guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { exit(1) }
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            try? bitmap.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent("\(step.rawValue + 1)-\(step).png"))
+        }
+        exit(0)
     }
     app.run()
 }
